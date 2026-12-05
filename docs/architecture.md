@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: nothing built yet (bootstrap). Last updated: 2026-12-06.*
+*Covers: nothing built yet (M0 decisions settled). Last updated: 2026-12-06.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -32,7 +32,7 @@ guards exist before anything that makes a run longer or more expensive.
 |---|---|---|---|
 | **Model** | The LLM that reasons and chooses the next action | An OpenAI-compatible chat-completions client behind the `Platform` trait, reached through valet | M0 |
 | **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit. Persisting and compacting it come later | M0 (bounded history), M2 |
-| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (read-only), M1 |
+| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 |
 | **Planning** | Breaking a task into steps and tracking them | Not yet designed; see `PLAN.md`, M3 | M3 |
 
 ## 3. The core loop
@@ -85,7 +85,7 @@ function STEP():
     return nothing   # caller loops and calls STEP() again
 ```
 
-### 3.2 What rig adds to it *(planned; proposals until M0's plan is approved)*
+### 3.2 What rig adds to it *(planned; D9)*
 
 The pseudocode is the shape of the loop. rig keeps that shape and makes five points
 explicit, because the riskiest part of the project is a loop that never stops (D7):
@@ -143,7 +143,7 @@ in the valet-proxy repository: `docs/PRD.md` and `docs/openapi.json`. What rig d
 - **Errors:** valet's own are `{"error": {"message", "type", "code"}}`; any other status is
   OpenRouter's, passed through.
 
-Proposed handling *(planned; to be settled in M0's plan)*:
+Handling *(planned; D12)*:
 
 | Response | rig's reaction |
 |---|---|
@@ -168,8 +168,8 @@ src/
   core/              # plain std, unit-tested natively: loop, guards, memory, tools, API types
   platform/
     mod.rs           # trait Platform + the cfg switch
-    native.rs        # macOS: ureq
-    waos_impl.rs     # waos: waos::net
+    native.rs        # macOS: ureq, std::process
+    waos_impl.rs     # waos: waos::net, waos::Command
 ```
 
 ## 6. Decisions
@@ -188,3 +188,13 @@ in the same commit.
 | D6 | Code structure | One crate; a core that is plain `std`; one `Platform` trait for what WASI preview 1 lacks; target chosen with `cfg(target_os = "wasi")`; synchronous, no async runtime ([`waos.md`](waos.md)). Follows from D1, 2026-12-06 | An async core (tokio and similar do not build for the waos target); a Cargo feature per target (it can be forgotten; the target already says which build it is) |
 | D7 | The riskiest mechanism | A model loop that never stops and keeps spending tokens. M0 proves that rig detects and stops it. 2026-12-05, Karl | — |
 | D8 | Default model | `deepseek/deepseek-v4.1-flash-1017`; the valet token for rig must allow it. 2026-12-06, Karl | — |
+| D9 | Runaway detection | Hard limits checked before every model call: steps, tokens (from `usage`), wall-clock time, history bytes. Repetition: the same tool call (name and normalised arguments) with the same result, repeated within a sliding window. Stalls: replies with neither a tool call nor an answer, counted. Every stop has a typed `StopReason` (§ 3.2). 2026-12-06, Karl | Hard limits only (a looping agent spends its whole budget before it is stopped); warning the model before stopping on repetition (more state for a first version) |
+| D10 | Testing the loop | A scripted fake model server, run in-process by the tests: it replays scripted replies (never stops, repeats, stalls, finishes) and returns valet's error bodies and codes. One opt-in test against real valet. 2026-12-06, Karl | A fake `Platform` with no HTTP (leaves the native HTTP path untested); both |
+| D11 | Streaming in M0 | None: one request and one complete response per step. Streaming is R13, later. 2026-12-06, Karl | Streaming in M0 (more parsing and buffering; does not help prove D7) |
+| D12 | API error reactions | Classified, as in the table in § 4: stop on 400, 401, 402, 403, 413; wait out 429 per `retry-after`, counted against the time limit; retry 502, 504 and dropped connections a bounded number of times with backoff, then stop. 2026-12-06, Karl | Stopping on any error (a transient 502 or a rate limit would end a run that could continue) |
+| D13 | Configuration | Environment variables: `RIG_BASE_URL` (default `http://127.0.0.1:8080/v1`), `RIG_API_KEY` (the valet token, required), `RIG_MODEL` (default D8). 2026-12-06, Karl | `OPENAI_*` names (could pick up a key meant for something else); a config file as well (more to build in M0) |
+| D14 | Interface in M0 | One-shot: `rig "task"`. The answer goes to stdout; a stop reason to stderr, with a non-zero exit code. A REPL is later (R14). 2026-12-06, Karl | A REPL in M0 as well |
+| D15 | Tools in M0 | `read_file` and `list_dir` (read-only, output capped), and `shell` (D16, D17). 2026-12-06, Karl | Read-only tools only (recommended, but Karl chose to include the shell); a single trivial tool |
+| D16 | Shell tool safety | rig prints each command and asks for y/n on the terminal before running it. A refusal goes back to the model as the tool's result. Time spent waiting for the answer does not count against the wall-clock limit. Each command that runs gets a timeout, after which its process group is killed, and a cap on captured output. 2026-12-06, Karl | An opt-in `--shell` flag without prompts; always on with limits only (nothing stops a looping agent from destructive commands) |
+| D17 | Shell tool input | A command line, run as `sh -c <command>` (`/bin/sh` on both targets): `{"command": "ls -la \| head"}`. 2026-12-06, Karl | A program and an argument list run without a shell (no pipes or redirects; models are worse at it) |
+| D18 | Memory and storage budgets | Set from M0's measurements of peak memory and the waos binary's size on both targets; they become exit criteria from M1 on. M0 still caps every input. 2026-12-06, Karl | Fixed numbers now, before any measurement |

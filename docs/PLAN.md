@@ -27,7 +27,8 @@ a loop that does not finish is stopped with a typed reason instead of spending t
 - All guards: steps, tokens, wall-clock time, history size, repetition, stalls; typed stop
   reasons.
 - API error handling as in `architecture.md` § 4.
-- Two read-only tools.
+- Three tools: `read_file` and `list_dir` (read-only), and `shell`, which asks for y/n
+  before each command and kills a command that runs past its timeout (D15–D17).
 - A scripted fake model server for tests, answering like valet (its error bodies and codes).
 - Measuring peak memory and the waos binary's size, to set the budgets for later milestones.
 
@@ -39,39 +40,26 @@ a loop that does not finish is stopped with a typed reason instead of spending t
 - `cargo waos` builds, and the import check shows only `env.memory` (shared),
   `wasi_snapshot_preview1`, `waos_v0` and `wasi`.
 - Demo, seen by Karl: the same task run through valet to an answer on macOS and in waos;
-  a run with a tight limit (e.g. two steps) stopped with its stop reason printed.
+  a run with a tight limit (e.g. two steps) stopped with its stop reason printed; a shell
+  command asked for, refused, and the refusal seen by the model.
 - Peak memory and binary size measured on both targets and recorded in the plan's Log.
 
-**Decisions needed** (each with a recommendation):
-
-1. **Runaway detection.** Recommendation: hard limits (steps, tokens, time, history bytes)
-   checked before every model call; repetition detected by hashing each tool call (name and
-   normalised arguments) with its result, within a sliding window; a stall counter for
-   replies with neither a tool call nor an answer. Whether repetition first injects a
-   warning message or stops at once is decided in the plan.
-2. **Testing without a real model.** Recommendation: a small fake server, run in-process by
-   the tests, that replays scripted replies and returns valet's error bodies. One opt-in
-   test against real valet.
-3. **Streaming.** Recommendation: no streaming in M0; one request, one response per step.
-4. **API error reactions.** Recommendation: the table in `architecture.md` § 4.
-5. **Configuration.** Recommendation: environment variables `RIG_BASE_URL` (default
-   `http://127.0.0.1:8080/v1`), `RIG_API_KEY` (the valet token) and `RIG_MODEL`.
-6. **Interface.** Recommendation: one-shot, `rig "task"`, printing the answer on stdout and
-   the stop reason on stderr with a non-zero exit code. A REPL is later (R14).
-7. **Tools in M0.** Recommendation: `read_file` and `list_dir`, read-only, with capped output.
-8. **Default model.** Settled: `deepseek/deepseek-v4.1-flash-1017` (D8).
-9. **Memory and storage budgets.** Recommendation: set them from M0's measurements, unless
-   Karl has numbers already.
+**Decisions.** All settled on 2026-12-06 and recorded in `architecture.md` § 6: runaway
+detection (D9), testing with a scripted fake server (D10), no streaming (D11), API error
+reactions (D12), configuration from `RIG_*` variables (D13), one-shot interface (D14),
+tools `read_file`, `list_dir` and `shell` (D15), confirmation before each shell command
+(D16), `sh -c` input (D17), budgets from measurements (D18), default model (D8).
 
 ## M1: tools that act *(outline)*
 
-**Goal.** The agent can change things: run commands and write files, on both targets.
+**Goal.** The agent can change files, and runs that should not stop for a prompt can still
+be made safe.
 
-**Scope.** A shell tool (`std::process` on macOS, `waos::Command` in waos); `write_file`;
-caps on tool output and run time; how dangerous actions are confirmed or limited.
+**Scope.** `write_file` (and perhaps an edit tool); a policy for actions with side effects
+beyond M0's per-command y/n (D16), such as allowed commands or a non-interactive mode.
 
-**Decisions needed.** Which tools; confirmation before actions with side effects; per-tool
-time and output limits.
+**Decisions needed.** Which tools; how confirmation works when no one is at the terminal;
+per-tool limits.
 
 ## M2: memory that lasts *(outline)*
 

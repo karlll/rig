@@ -54,9 +54,9 @@ IDs are stable; priorities are Must, Should, Could.
 | R5 | Classify API errors: stop on those retrying cannot fix, wait out rate limits within the time limit, retry transient failures a bounded number of times | Must |
 | R6 | Build and run on macOS and in waos from the same source (D1, D6) | Must |
 | R7 | Call models through valet with an OpenAI-style chat-completions request; configuration (base URL, token, model) from the environment | Must |
-| R8 | Tools with JSON schemas the model sees; read-only tools first (reading files, listing directories) | Must |
+| R8 | Tools with JSON schemas the model sees: reading files, listing directories, and a shell tool that asks before each command (D15–D17) | Must |
 | R9 | Cap every input to memory: response bodies, tool output, the history | Must |
-| R10 | Tools that change things: running a command (`std::process` on macOS, `waos::Command` in waos), writing files | Should |
+| R10 | Tools that change files directly (writing, editing), and a way to run actions with side effects without a prompt for each | Should |
 | R11 | Keep memory within a byte budget across a long run (trimming or compaction); persist a session under `/home` in waos, with a size limit | Should |
 | R12 | Planning: break a task into steps and track them | Should |
 | R13 | Streamed replies, shown as they arrive | Could |
