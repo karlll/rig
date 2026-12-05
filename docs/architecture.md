@@ -159,13 +159,15 @@ guards are the ones meant to fire.
 ## 5. Code layout *(planned)*
 
 As in [`waos.md`](waos.md) § 2: one crate, a core that is plain `std`, and the few
-operations WASI preview 1 lacks behind one `Platform` trait, chosen with
-`cfg(target_os = "wasi")` (D6). The module split inside `core` is decided in M0's plan.
+operations WASI preview 1 lacks (HTTP, running commands) behind one `Platform` trait,
+chosen with `cfg(target_os = "wasi")` (D6). The modules, one per harness part plus the
+API client and the guards, are laid out in [`plans/m0.md`](plans/m0.md), "Crate and file
+layout"; everything outside `src/platform/` and `src/main.rs` is plain `std`.
 
 ```
 src/
-  main.rs            # arguments and environment, then calls the core
-  core/              # plain std, unit-tested natively: loop, guards, memory, tools, API types
+  main.rs            # the command line, then calls the library
+  config.rs api.rs client.rs history.rs guards.rs agent.rs tools/
   platform/
     mod.rs           # trait Platform + the cfg switch
     native.rs        # macOS: ureq, std::process
