@@ -3,7 +3,7 @@ id: "d73d0ee6-c547-4f29-a80f-dc06889404d9"
 number: 5
 title: "M0: guards: budget, repetition and stall detection"
 createdAt: "2026-12-05T23:39:38.221806Z"
-updatedAt: "2026-12-05T23:39:38.221806Z"
+updatedAt: "2026-12-06T16:09:48.572969Z"
 assignees: []
 categories:
 - "m0"
@@ -24,7 +24,7 @@ Design: "The loop" (steps 2, 5, 7), the limits table. Decision D9.
 
 What exists already: From T2: `Message`, `Choice`. `Limits` arrives with T4 (`src/config.rs`); if T4 is not done yet, add `Limits` there as the Design specifies.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

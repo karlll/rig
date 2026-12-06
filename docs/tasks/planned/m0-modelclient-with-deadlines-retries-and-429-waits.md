@@ -3,7 +3,7 @@ id: "d202191d-5950-4905-bbd8-057604a2caaf"
 number: 4
 title: "M0: ModelClient with deadlines, retries and 429 waits"
 createdAt: "2026-12-05T23:39:38.129661Z"
-updatedAt: "2026-12-05T23:39:38.129661Z"
+updatedAt: "2026-12-06T16:09:48.374193Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "Configuration and the command line" (the limits table), "API types". De
 
 What exists already: From T1: `Platform::post`, `HttpLimits`, `Reply`. From T2: `ApiError`, `ChatResponse`. From T3: `tests/common/mod.rs` (`FakeModel`).
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

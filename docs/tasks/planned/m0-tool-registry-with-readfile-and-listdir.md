@@ -3,7 +3,7 @@ id: "01a5967f-b7af-484d-b8d9-9e6e32848088"
 number: 6
 title: "M0: tool registry with read_file and list_dir"
 createdAt: "2026-12-05T23:39:38.313553Z"
-updatedAt: "2026-12-05T23:39:38.313553Z"
+updatedAt: "2026-12-06T16:09:48.768218Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "Tools". Decision D15.
 
 What exists already: From T2: `ToolSchema`, `ToolCall`.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

@@ -3,7 +3,7 @@ id: "e58e1b37-4d59-4e1f-bd8b-c3b97b957f88"
 number: 7
 title: "M0: shell tool with confirmation, timeout and caps"
 createdAt: "2026-12-05T23:39:38.408059Z"
-updatedAt: "2026-12-05T23:39:38.408059Z"
+updatedAt: "2026-12-06T16:09:48.960774Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "The platform boundary", "Tools". Decisions D15, D16, D17. waos APIs: `w
 
 What exists already: From T1: `Platform::run_shell` returning `Unsupported`, `RunLimits`, `RunOutput`. From T6: `Tool`, `Registry`.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

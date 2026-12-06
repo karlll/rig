@@ -3,7 +3,7 @@ id: "07a6a864-b4d7-4666-8e7d-822f092a6339"
 number: 8
 title: "M0: the agent loop with typed stop reasons"
 createdAt: "2026-12-05T23:39:38.501821Z"
-updatedAt: "2026-12-05T23:39:38.501821Z"
+updatedAt: "2026-12-06T16:09:49.155160Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "The loop", "Tools". `docs/architecture.md` § 3. Decisions D5, D7, D9.
 
 What exists already: From T4: `ModelClient`, `CallCost`, `Config`, `Limits`. From T5: `History`, `Budget`, `Repetition`, `Stall`. From T6/T7: `Registry`, `ShellTool`, `Confirm`. From T3: `FakeModel`.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

@@ -90,11 +90,13 @@ cargo build
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo waos      # the waos build: target/wasm32-wasip1-threads/release/rig.wasm
+cargo waos                      # the waos build: target/wasm32-wasip1-threads/release/rig.wasm
+scripts/check-waos-imports.sh   # the waos binary's imports (docs/waos.md § 5)
+cargo waos-clippy               # clippy for the waos target: native clippy never sees waos_impl.rs
 ```
 
-After `cargo waos`, check the imports (`docs/waos.md` § 5); only `env.memory` (shared),
-`wasi_snapshot_preview1`, `waos_v0` and `wasi` are allowed.
+The import check allows only `env.memory` (shared), `wasi_snapshot_preview1`, `waos_v0` and
+`wasi`.
 
 ## Hard constraints
 

@@ -3,7 +3,7 @@ id: "148fc262-50f9-4a67-ba42-328c6ffaf8cf"
 number: 3
 title: "M0: scripted fake model server for tests"
 createdAt: "2026-12-05T23:39:38.037994Z"
-updatedAt: "2026-12-05T23:39:38.037994Z"
+updatedAt: "2026-12-06T16:09:48.179471Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "The fake model server (tests)". Decision D10.
 
 What exists already: From T2: `src/api.rs` (the chat-completions shapes the helpers produce).
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

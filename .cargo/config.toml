@@ -6,6 +6,7 @@ rustflags = ["-C", "link-arg=--max-memory=4294967296"]
 
 [alias]
 waos = "build --release --target wasm32-wasip1-threads"
+waos-clippy = "clippy --release --target wasm32-wasip1-threads -- -D warnings"
 
 [net]
 git-fetch-with-cli = true   # the waos repository is private: let git use your SSH agent

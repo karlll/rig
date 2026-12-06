@@ -3,7 +3,7 @@ id: "9f08569a-aa7c-4a0f-9ecf-82e08d2f9e25"
 number: 2
 title: "M0: chat-completion types and API error classification"
 createdAt: "2026-12-05T23:39:37.934053Z"
-updatedAt: "2026-12-05T23:39:37.934053Z"
+updatedAt: "2026-12-06T16:09:47.981330Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "API types". Decisions D2, D12; valet's error format in `docs/architectu
 
 What exists already: From T1: the crate, `src/platform/mod.rs` with `Reply`.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

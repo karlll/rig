@@ -3,7 +3,7 @@ id: "dc8ccc9b-f5b0-4a12-87a9-b6b8c4eea85b"
 number: 9
 title: "M0: one-shot CLI, configuration and exit codes"
 createdAt: "2026-12-05T23:39:38.595541Z"
-updatedAt: "2026-12-05T23:39:38.595541Z"
+updatedAt: "2026-12-06T16:09:49.351280Z"
 assignees: []
 categories:
 - "m0"
@@ -26,7 +26,7 @@ Design: "Configuration and the command line", "Output and exit codes", "Tools" (
 
 What exists already: From T8: `Agent::run`, `Outcome`, `StopReason`, `Event`, `Stats`. `src/main.rs` is still T1's stub.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 

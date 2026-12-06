@@ -3,7 +3,7 @@ id: "7c35c342-7d74-4422-83c8-71c19bf5004b"
 number: 10
 title: "M0: measure budgets and document running rig"
 createdAt: "2026-12-05T23:39:38.687990Z"
-updatedAt: "2026-12-05T23:39:38.687990Z"
+updatedAt: "2026-12-06T16:09:49.545939Z"
 assignees: []
 categories:
 - "m0"
@@ -25,7 +25,7 @@ Design: "Output and exit codes" (`--stats`). Decision D18. Exit criteria: `docs/
 
 What exists already: rig is complete for M0; this task measures it and documents it.
 
-Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh`.
+Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and (from T1 on) `cargo waos` followed by `scripts/check-waos-imports.sh` and `cargo waos-clippy`.
 
 ## Requirements
 
