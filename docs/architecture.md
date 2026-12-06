@@ -143,7 +143,7 @@ in the valet-proxy repository: `docs/PRD.md` and `docs/openapi.json`. What rig d
 - **Errors:** valet's own are `{"error": {"message", "type", "code"}}`; any other status is
   OpenRouter's, passed through.
 
-Handling *(planned; D12)*:
+Handling (D12; `src/client.rs`, `ModelClient::call`):
 
 | Response | rig's reaction |
 |---|---|
@@ -151,6 +151,12 @@ Handling *(planned; D12)*:
 | 429 | Wait for `retry-after`; the wait counts against the time limit |
 | 502, 504, a dropped connection | A few retries with backoff, then stop |
 | 400, 413 | Stop: the request rig built is wrong, or the history is too large |
+
+Every attempt and every wait is bounded by the run's deadline: an attempt's timeout is
+`min(call_timeout, time left)`, no attempt starts once the deadline has passed, and a
+backoff (1 s, then 4 s) or 429 wait (`retry-after`, else 5 s) is cut short at the deadline.
+Connection refused, a 200 that does not parse, and a body over `max_response` are returned
+at once. Each wait is reported as `Event::Retry`.
 
 **Layers of spend protection.** rig's guards come first. Behind them are valet's per-token
 rate limit, and OpenRouter's credit limit on the key. The outer layers are backstops; rig's
