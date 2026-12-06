@@ -4,4 +4,6 @@ pub mod agent;
 pub mod api;
 pub mod client;
 pub mod config;
+pub mod guards;
+pub mod history;
 pub mod platform;

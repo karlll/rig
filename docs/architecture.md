@@ -105,7 +105,8 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 5. **Errors from the model API are classified.** Some end the run, some are waited out,
    some are retried a bounded number of times (see § 4).
 
-A sketch of the outcome type, to be fixed in M0's plan:
+The outcome type (`Outcome` comes with the loop; `StopReason` is in `src/agent.rs`, and
+the guards that produce it in `src/guards.rs`):
 
 ```rust
 pub enum Outcome {
@@ -117,9 +118,9 @@ pub enum StopReason {
     StepLimit { steps: u32 },
     TokenLimit { used: u64, limit: u64 },
     TimeLimit { elapsed: Duration },
-    HistoryLimit { bytes: usize },
+    HistoryLimit { bytes: usize, limit: usize },
     Repetition { tool: String, count: u32 },
-    Stalled { turns: u32 },
+    Stalled { replies: u32 },
     Api(ApiError), // a refusal that retrying cannot fix: 401, 402, 403
 }
 ```
