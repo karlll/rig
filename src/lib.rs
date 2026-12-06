@@ -7,3 +7,4 @@ pub mod config;
 pub mod guards;
 pub mod history;
 pub mod platform;
+pub mod tools;
