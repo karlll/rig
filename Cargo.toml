@@ -1,0 +1,20 @@
+[package]
+name = "rig"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]                                        # both targets: pure Rust only
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]  # macOS only
+ureq = "3"
+libc = "0.2"
+
+[target.'cfg(target_os = "wasi")'.dependencies]       # waos only
+waos = { git = "ssh://git@github.com/karlll/waos.git", tag = "v0.5.5" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true

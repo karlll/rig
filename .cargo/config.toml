@@ -1,0 +1,11 @@
+# No [build] target: a plain `cargo build` / `cargo run` / `cargo test` is macOS.
+
+[target.wasm32-wasip1-threads]
+# Let the binary's memory grow to 4 GiB, so that waos's own limit (1 GiB) is the only one.
+rustflags = ["-C", "link-arg=--max-memory=4294967296"]
+
+[alias]
+waos = "build --release --target wasm32-wasip1-threads"
+
+[net]
+git-fetch-with-cli = true   # the waos repository is private: let git use your SSH agent
