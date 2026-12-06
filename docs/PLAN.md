@@ -48,7 +48,7 @@ a loop that does not finish is stopped with a typed reason instead of spending t
 detection (D9), testing with a scripted fake server (D10), no streaming (D11), API error
 reactions (D12), configuration from `RIG_*` variables (D13), one-shot interface (D14),
 tools `read_file`, `list_dir` and `shell` (D15), confirmation before each shell command
-(D16), `sh -c` input (D17), budgets from measurements (D18), default model (D8).
+(D16), `<shell> -c` input (D17: `/bin/sh` on macOS, `/bin/hush` in waos), budgets from measurements (D18), default model (D8).
 
 ## M1: tools that act *(outline)*
 

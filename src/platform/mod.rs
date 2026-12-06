@@ -54,7 +54,8 @@ pub trait Platform {
         limits: &HttpLimits,
     ) -> io::Result<Reply>;
 
-    /// Run `sh -c <command>` in its own process group, stdin from /dev/null.
+    /// Run `<shell> -c <command>` in its own process group, stdin from /dev/null. The
+    /// shell is `/bin/sh` on macOS and `/bin/hush` in waos (D17).
     fn run_shell(&self, command: &str, limits: &RunLimits) -> io::Result<RunOutput>;
 }
 
