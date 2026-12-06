@@ -87,4 +87,4 @@ pipeline inside `$(…)`.
 One gap, in waos itself: a glob in a stage of a pipeline is not expanded
 (`ls *.rs | wc -l`). The `shell` tool's description in waos says so, with the way round it
 (expand the glob first, outside the pipeline: `f=$(echo *.rs); ls $f | wc -l`).
-The fix belongs to waos (its libc's vfork child mode, or hush expanding before the vfork).
+The fix belongs to waos (its libc's vfork child mode, or hush expanding before the vfork): waos card #105.
