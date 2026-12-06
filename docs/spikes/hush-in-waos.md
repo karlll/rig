@@ -1,6 +1,6 @@
 # Spike: `hush -c` as the waos shell for the `shell` tool
 
-Status: **open**, waiting for Karl's run in waos. Started 2026-12-06.
+Status: part 1 **done** (2026-12-06, Karl in waos); part 2 is T7's hand check.
 
 ## Question
 
@@ -49,11 +49,42 @@ run: no `sleep`, `hush` or `busybox` left from it.
 
 ## Results
 
-*(Karl: fill in per row: ok, or what was printed.)*
+Part 1, run by Karl in waos on 2026-12-06:
+
+| # | Result |
+|---|---|
+| 1, 2 | ok (`ls` shows `x.rs  y.rs  z.md`) |
+| 3 | ok: `x.rs  y.rs` |
+| 4 | ok: `/tmp`, `status 1` |
+| 5 | ok: `fallback` |
+| 6 | ok: `ls: cannot access 'nope': No such file or directory` |
+| 7 | **fails**: `ls: cannot access '*.md': No such file or directory`, then `0 md files` |
+| 8 | ok: `hi`, `err`, status `3` |
+
+Follow-ups to place row 7's failure:
+
+| Command | Result | Shows |
+|---|---|---|
+| `hush -c 'echo "$(pwd)"'` | `/tmp/sp` | a `$(…)` runs in the right directory |
+| `hush -c 'echo "$(cat x.rs)"'` | `a` | relative paths work in `$(…)` |
+| `hush -c 'echo "$(echo *.rs)"'` | `x.rs y.rs` | globs expand in `$(…)` |
+| `hush -c 'ls *.rs \| wc -l'` | `ls: cannot access '*.rs'`, `0` | **a glob in a pipeline stage is not expanded** |
+
+Cause, from the sources (not confirmed by a test in waos): for a pipeline of more than
+one command, hush expands each stage's words in the vfork child (`pseudo_exec_argv` in
+`shell/hush.c`, `expand_strvec_to_strvec`, which globs), while a single command is
+expanded before the vfork. waos's libc emulates vfork (`libc/patches/0010-vfork.patch`):
+the child runs in the parent in *child mode*, where `open` and `close` are recorded as the
+spawn's file actions. `glob()`'s `opendir`/`readdir` evidently fail there, so the pattern
+matches nothing and stays literal. Row 7 failed for the same reason: its glob was in a
+pipeline inside `$(…)`.
 
 ## Verdict
 
-*(Pending.)* If globbing (row 3) or `&&` (row 4) fails, hush is still far ahead of `/bin/sh`
-for this use; the tool's description then names what is missing. If part 2 leaves
-processes behind, T7's waos `run_shell` also kills the re-executed children it can find,
-or the gap goes on a waos card.
+**hush stays** (D17). It runs everything models usually write: `;`, `&&`, `||`, `2>&1`,
+`>&2`, globs, `$(…)`, with the right directory and exit status.
+
+One gap, in waos itself: a glob in a stage of a pipeline is not expanded
+(`ls *.rs | wc -l`). The `shell` tool's description in waos says so, with the way round it
+(expand the glob first, outside the pipeline: `f=$(echo *.rs); ls $f | wc -l`).
+The fix belongs to waos (its libc's vfork child mode, or hush expanding before the vfork).

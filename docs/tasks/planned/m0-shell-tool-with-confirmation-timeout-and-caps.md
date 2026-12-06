@@ -3,7 +3,7 @@ id: "e58e1b37-4d59-4e1f-bd8b-c3b97b957f88"
 number: 7
 title: "M0: shell tool with confirmation, timeout and caps"
 createdAt: "2026-12-05T23:39:38.408059Z"
-updatedAt: "2026-12-06T18:18:55.810354Z"
+updatedAt: "2026-12-06T18:30:21.788310Z"
 assignees: []
 categories:
 - "m0"
@@ -35,6 +35,8 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
   is an `error:` result naming it, not a fallback to `/bin/sh`.
 - The `shell` tool's description names the shell (`/bin/sh` or busybox hush, POSIX-like,
   not bash), from `SHELL`.
+  In waos it adds that a glob in a pipeline stage is not expanded, and to expand it first
+  (`f=$(echo *.rs); ls $f | wc -l`; `docs/spikes/hush-in-waos.md`, Verdict).
 - `src/tools/shell.rs`: `Confirm` trait; `ShellTool::new(&dyn Platform, &mut dyn Confirm, RunLimits)`;
   the result format of the Design's table; a refusal returns
   `error: the user declined to run this command` without calling the platform.
