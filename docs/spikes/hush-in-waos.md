@@ -84,7 +84,11 @@ pipeline inside `$(…)`.
 **hush stays** (D17). It runs everything models usually write: `;`, `&&`, `||`, `2>&1`,
 `>&2`, globs, `$(…)`, with the right directory and exit status.
 
-One gap, in waos itself: a glob in a stage of a pipeline is not expanded
-(`ls *.rs | wc -l`). The `shell` tool's description in waos says so, with the way round it
-(expand the glob first, outside the pipeline: `f=$(echo *.rs); ls $f | wc -l`).
-The fix belongs to waos (its libc's vfork child mode, or hush expanding before the vfork): waos card #105.
+One gap, in waos itself: a glob in a stage of a pipeline was not expanded
+(`ls *.rs | wc -l`). Fixed in waos v0.5.6 (waos #105, commit `1ea6014`). The cause was
+close to the one above: hush closes the pipe ends in the vfork child, child mode only
+recorded those closes, so `opendir` was renumbered onto a closed pipe fd and `readdir`
+read the pipe. waos's libc now maps every fd a vfork child uses to the real one
+(`libc/patches/0014-vfork-fd-map.patch`), with `vftest` checks and a hush end-to-end test
+for `ls *.rs | wc -l`. The fix is in the waos image, not the `waos` crate rig links, so
+rig needs no change; under waos older than 0.5.6 the gap remains.
