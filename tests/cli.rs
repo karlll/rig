@@ -7,7 +7,7 @@ mod common;
 use std::process::{Command, Output, Stdio};
 
 use common::{FakeModel, answer, tool_call, valet_error};
-use rig::tools::DECLINED;
+use rig::tools::CANNOT_ASK;
 use serde_json::json;
 
 const KEY: &str = "valet-cli-test-token-5f3a";
@@ -131,13 +131,14 @@ fn shell_without_a_terminal_is_refused_without_a_prompt() {
         "{}",
         r.stderr
     );
-    // Neither command ran: the model got the refusal both times.
+    // Neither command ran, and the model was told rig could not ask (not that the user
+    // declined), both times.
     let requests = model.requests();
     assert_eq!(requests.len(), 3);
     for (i, req) in requests.iter().enumerate().skip(1) {
         let last = req["messages"].as_array().unwrap().last().unwrap().clone();
         assert_eq!(last["role"], "tool", "request {i}");
-        assert_eq!(last["content"], DECLINED, "request {i}");
+        assert_eq!(last["content"], CANNOT_ASK, "request {i}");
     }
 }
 

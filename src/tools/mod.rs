@@ -9,7 +9,7 @@ mod files;
 mod shell;
 
 pub use files::{ListDir, ReadFile};
-pub use shell::{Confirm, DECLINED, ShellTool};
+pub use shell::{CANNOT_ASK, Confirm, DECLINED, Decision, ShellTool};
 
 use std::time::Duration;
 

@@ -12,7 +12,7 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits, peak_memory};
-use rig::tools::{Confirm, Registry, ShellTool};
+use rig::tools::{Confirm, Decision, Registry, ShellTool};
 
 const USAGE: &str =
     "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
@@ -264,7 +264,7 @@ fn stats_line(stats: &Stats, peak: Option<u64>) -> String {
 }
 
 /// Asks on the terminal before each shell command (D16). When stdin is not a terminal,
-/// every command is refused without asking, and that is said once.
+/// nothing is asked and every command gets `CannotAsk`; that is said once on stderr.
 struct TerminalConfirm {
     interactive: bool,
     told: bool,
@@ -280,7 +280,7 @@ impl TerminalConfirm {
 }
 
 impl Confirm for TerminalConfirm {
-    fn confirm(&mut self, command: &str) -> bool {
+    fn confirm(&mut self, command: &str) -> Decision {
         if !self.interactive {
             if !self.told {
                 eprintln!(
@@ -288,7 +288,7 @@ impl Confirm for TerminalConfirm {
                 );
                 self.told = true;
             }
-            return false;
+            return Decision::CannotAsk;
         }
         eprint!("rig: run `{command}`? [y/N] ");
         let _ = io::stderr().flush();
@@ -301,9 +301,9 @@ impl Confirm for TerminalConfirm {
         {
             Ok(0) | Err(_) => {
                 eprintln!();
-                false
+                Decision::No
             }
-            Ok(_) => is_yes(&line),
+            Ok(_) => Decision::from(is_yes(&line)),
         }
     }
 }

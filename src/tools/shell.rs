@@ -12,10 +12,32 @@ use crate::platform::{Platform, RunLimits, RunOutput, SHELL, SHELL_KIND};
 /// The result when the user says no.
 pub const DECLINED: &str = "error: the user declined to run this command";
 
+/// The result when there is no one to ask (stdin is not a terminal), so that the model
+/// does not take it for the user's refusal, and knows no shell command will run.
+pub const CANNOT_ASK: &str = "error: not run: rig cannot ask the user to confirm commands \
+(stdin is not a terminal), so no shell command can run in this run";
+
+/// What the user (or the absence of one) said about a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// Run it.
+    Yes,
+    /// The user refused.
+    No,
+    /// The user could not be asked; nothing runs.
+    CannotAsk,
+}
+
+impl From<bool> for Decision {
+    fn from(yes: bool) -> Decision {
+        if yes { Decision::Yes } else { Decision::No }
+    }
+}
+
 /// Asks the user whether a command may run.
 pub trait Confirm {
     /// Ask whether `command` may run. The time spent here is not counted against max_time.
-    fn confirm(&mut self, command: &str) -> bool;
+    fn confirm(&mut self, command: &str) -> Decision;
 }
 
 pub struct ShellTool<'a> {
@@ -73,10 +95,12 @@ impl Tool for ShellTool<'_> {
             Err(e) => return e,
         };
         let asked = Instant::now();
-        let allowed = self.confirm.confirm(command);
+        let decision = self.confirm.confirm(command);
         self.paused += asked.elapsed();
-        if !allowed {
-            return Output::from(DECLINED.to_owned());
+        match decision {
+            Decision::Yes => {}
+            Decision::No => return Output::from(DECLINED.to_owned()),
+            Decision::CannotAsk => return Output::from(CANNOT_ASK.to_owned()),
         }
         Output::from(match self.platform.run_shell(command, &self.limits) {
             Ok(out) => format_output(&out, self.limits.timeout),
@@ -153,13 +177,13 @@ mod tests {
 
     /// Answers from a list, waiting `delay` before each answer.
     struct FakeConfirm {
-        answers: Vec<bool>,
+        answers: Vec<Decision>,
         asked: Vec<String>,
         delay: Duration,
     }
 
     impl Confirm for FakeConfirm {
-        fn confirm(&mut self, command: &str) -> bool {
+        fn confirm(&mut self, command: &str) -> Decision {
             self.asked.push(command.to_owned());
             std::thread::sleep(self.delay);
             self.answers.remove(0)
@@ -168,7 +192,7 @@ mod tests {
 
     fn confirm(answers: &[bool]) -> FakeConfirm {
         FakeConfirm {
-            answers: answers.to_vec(),
+            answers: answers.iter().map(|&a| Decision::from(a)).collect(),
             asked: Vec::new(),
             delay: Duration::ZERO,
         }
@@ -209,6 +233,17 @@ mod tests {
         assert_eq!(run(&mut tool, "rm -rf /"), DECLINED);
         assert!(p.ran.borrow().is_empty());
         assert_eq!(c.asked, ["rm -rf /"]);
+    }
+
+    #[test]
+    fn cannot_ask_runs_nothing_and_says_so() {
+        let p = platform(ok_output);
+        let mut c = confirm(&[]);
+        c.answers.push(Decision::CannotAsk);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        assert_eq!(run(&mut tool, "echo hello"), CANNOT_ASK);
+        assert!(p.ran.borrow().is_empty());
+        assert_eq!(c.asked, ["echo hello"]);
     }
 
     #[test]
