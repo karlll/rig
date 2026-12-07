@@ -1,10 +1,10 @@
 # rig: architecture and decisions
 
-*Covers: nothing built yet (M0 decisions settled). Last updated: 2026-12-06.*
+*Covers: M0. Last updated: 2026-12-07.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
-win. Parts not yet built are marked *(planned)*; at this point that is all of them.
+win. Parts not yet built are marked *(planned)*.
 
 ## 1. Shape
 
@@ -85,7 +85,7 @@ function STEP():
     return nothing   # caller loops and calls STEP() again
 ```
 
-### 3.2 What rig adds to it *(planned; D9)*
+### 3.2 What rig adds to it (D9)
 
 The pseudocode is the shape of the loop. rig keeps that shape and makes five points
 explicit, because the riskiest part of the project is a loop that never stops (D7):
@@ -165,22 +165,37 @@ at once. Each wait is reported as `Event::Retry`.
 rate limit, and OpenRouter's credit limit on the key. The outer layers are backstops; rig's
 guards are the ones meant to fire.
 
-## 5. Code layout *(planned)*
+## 5. Code layout
 
-As in [`waos.md`](waos.md) § 2: one crate, a core that is plain `std`, and the few
-operations WASI preview 1 lacks (HTTP, running commands) behind one `Platform` trait,
-chosen with `cfg(target_os = "wasi")` (D6). The modules, one per harness part plus the
-API client and the guards, are laid out in [`plans/m0.md`](plans/m0.md), "Crate and file
-layout"; everything outside `src/platform/` and `src/main.rs` is plain `std`.
+As in [`waos.md`](waos.md) § 2: one crate, a library and a binary, a core that is plain
+`std`, and the few operations WASI preview 1 lacks (HTTP, running commands, peak memory)
+behind the `platform` module, chosen with `cfg(target_os = "wasi")` (D6). Everything
+outside `src/platform/` and `src/main.rs` is plain `std`.
 
 ```
 src/
-  main.rs            # the command line, then calls the library
-  config.rs api.rs client.rs history.rs guards.rs agent.rs tools/
+  main.rs            # the CLI: flags, Config::from_env, the terminal Confirm, output, exit codes
+  lib.rs             # the modules below, public so the tests can use them
+  config.rs          # Config (RIG_* variables), Limits and their defaults
+  api.rs             # chat-completion types; ApiError and its classification
+  client.rs          # ModelClient: one model call with deadline, body cap, retries, 429 waits
+  history.rs         # History: the messages and their serialized size
+  guards.rs          # Budget (steps, tokens, time, history), Repetition, Stall
+  agent.rs           # Agent::run, the loop of § 3; Outcome, StopReason, Event, Stats
+  tools/
+    mod.rs           # Tool trait, Registry (dispatch, the cap on each result)
+    files.rs         # read_file, list_dir
+    shell.rs         # shell; Confirm and Decision
   platform/
-    mod.rs           # trait Platform + the cfg switch
-    native.rs        # macOS: ureq, std::process
-    waos_impl.rs     # waos: waos::net, waos::Command
+    mod.rs           # trait Platform, its types, supervise (timeouts, capped readers), the cfg switch
+    native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage)
+    waos_impl.rs     # waos: waos::net, waos::Command, waos::signal
+tests/
+  common/mod.rs      # FakeModel: a scripted chat-completions server on 127.0.0.1
+  client.rs scenarios.rs cli.rs platform_native.rs fake_model.rs
+  real_model.rs      # #[ignore]: one run against real valet
+scripts/
+  check-waos-imports.sh
 ```
 
 ## 6. Decisions

@@ -82,8 +82,7 @@ existing files and symbols, decisions still needed with a recommendation),
 
 ## Commands
 
-*(Planned: the project skeleton is M0's first task.)* Run all of these before calling a
-task done:
+Run all of these before calling a task done:
 
 ```sh
 cargo build
@@ -97,6 +96,9 @@ cargo waos-clippy               # clippy for the waos target: native clippy neve
 
 The import check allows only `env.memory` (shared), `wasi_snapshot_preview1`, `waos_v0` and
 `wasi`.
+
+Opt-in, against real valet (costs a few tokens; needs valet running and `RIG_API_KEY`):
+`cargo test -- --ignored real_model`.
 
 ## Hard constraints
 

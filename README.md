@@ -6,7 +6,107 @@ for macOS and for waos, an operating system in the browser, and calls models thr
 valet proxy, so it never holds a provider key.
 
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
-frugal with memory and storage.
+frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** bootstrap; nothing built yet. See [`docs/PLAN.md`](docs/PLAN.md) for the
-milestones and [`docs/architecture.md`](docs/architecture.md) for the design.
+**Status:** M0 — one task per run, three tools (`read_file`, `list_dir`, `shell`), every
+guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+[`docs/architecture.md`](docs/architecture.md) for the design.
+
+## Building
+
+rig pins its toolchain in `rust-toolchain.toml` (rustup installs it, with the waos target).
+
+```sh
+cargo build --release          # macOS: target/release/rig
+cargo waos                     # waos:  target/wasm32-wasip1-threads/release/rig.wasm
+scripts/check-waos-imports.sh  # the waos binary imports only what waos provides
+```
+
+The waos build needs SSH access to the waos repository (a git dependency). `cargo test`
+runs every test without a model; `cargo test -- --ignored real_model` adds one run
+against real valet (needs `RIG_API_KEY`). How one source builds for both targets:
+[`docs/waos.md`](docs/waos.md).
+
+## Configuration
+
+rig reaches a model through valet, a local proxy that holds the
+OpenRouter key. rig holds only a valet token. Everything comes from the environment:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `RIG_API_KEY` | the valet token | required |
+| `RIG_BASE_URL` | valet's base URL; rig appends `/chat/completions` | `http://127.0.0.1:8080/v1` |
+| `RIG_MODEL` | the model id; must be on the token's allowlist | `deepseek/deepseek-v4.1-flash-1017` |
+
+Use `127.0.0.1`, not `localhost`: in the browser the two are different origins.
+
+## Running it
+
+```
+rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] "task"
+```
+
+| Flag | Limit | Default |
+|---|---|---|
+| `--max-steps N` | model calls per run | 30 |
+| `--max-tokens N` | tokens per run (the API's `usage.total_tokens`) | 200 000 |
+| `--max-seconds N` | wall-clock time, not counting time spent at a y/N prompt | 600 |
+| `--stats` | print steps, tokens, time, history size and peak memory at the end | off |
+
+The answer goes to stdout and nothing else does. stderr gets one line per tool call
+(`rig: [2] read_file: Cargo.toml`), retries, the stop reason, and the `--stats` line.
+
+Before each shell command rig asks on the terminal: `rig: run `ls -la`? [y/N]`. Only `y`
+or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal (a pipe,
+`< /dev/null`), no command runs, and rig says so once. Commands are killed after 30 s,
+along with anything they started.
+
+### On macOS
+
+```sh
+export RIG_API_KEY=valet_…
+target/release/rig "Which Rust toolchain does this project use?"
+```
+
+### In waos
+
+1. Build `rig.wasm` (above) and open waos.
+2. Drop `rig.wasm` on the page, or use **Upload files…** in the gear menu. It lands in
+   `/home/uploads/`.
+3. Install it; `/home/.local/bin` is first on `PATH` and survives reloads:
+   ```sh
+   mkdir -p /home/.local/bin
+   mv /home/uploads/rig.wasm /home/.local/bin/rig
+   ```
+4. Set the variables with `export` (the waos shell has no `VAR=value command`):
+   ```sh
+   export RIG_API_KEY=valet_…
+   rig "list the files in /home"
+   ```
+5. The first call to valet makes Chrome ask for the **Loopback network** permission; allow
+   it. If it is blocked, rig cannot reach valet and says so (exit 4); allow it again in Chrome's
+   site settings for the page.
+
+In waos the shell tool runs commands with `/bin/hush` (busybox), since waos's `/bin/sh`
+has no `&&`, `;`, globs or `$(…)`.
+
+## Exit codes and stop reasons
+
+| Exit | Meaning |
+|---|---|
+| 0 | An answer, on stdout |
+| 2 | Usage or configuration error: no task, a bad flag, `RIG_API_KEY` not set |
+| 3 | Stopped by a guard (below) |
+| 4 | Stopped by a model API error, including valet not reachable |
+
+A stop prints `rig: stopped: <reason>` on stderr:
+
+| Reason | When |
+|---|---|
+| `step limit reached` | `--max-steps` model calls made |
+| `token limit reached` | `--max-tokens` used |
+| `time limit reached` | `--max-seconds` passed, also when a model call was still running |
+| `history limit reached` | the conversation grew past 512 KiB |
+| `repetition` | the same tool call gave the same result 3 times within the last 8 calls |
+| `stalled` | 2 replies in a row with neither a tool call nor an answer |
+| `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |
