@@ -11,6 +11,23 @@ pub const SHELL: &str = "/bin/sh";
 /// The shell as the model is told about it.
 pub const SHELL_KIND: &str = "/bin/sh, a POSIX shell (not bash)";
 
+/// The process's peak resident memory in bytes (`getrusage`'s `ru_maxrss`), for
+/// `--stats`. `None` if the call fails.
+pub fn peak_memory() -> Option<u64> {
+    // SAFETY: `rusage` is plain data, and `getrusage` only writes into it.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+        return None;
+    }
+    let maxrss = u64::try_from(usage.ru_maxrss).ok()?;
+    // Bytes on macOS; kilobytes on Linux and the other Unixes.
+    Some(if cfg!(target_os = "macos") {
+        maxrss
+    } else {
+        maxrss * 1024
+    })
+}
+
 pub struct Native;
 
 impl Platform for Native {

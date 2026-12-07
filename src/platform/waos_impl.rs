@@ -19,6 +19,12 @@ pub const SHELL: &str = "/bin/hush";
 /// The shell as the model is told about it.
 pub const SHELL_KIND: &str = "busybox hush, a POSIX-like shell (not bash)";
 
+/// The size of the linear memory in bytes, for `--stats`. In waos memory never shrinks
+/// once grown, so its size is the peak.
+pub fn peak_memory() -> Option<u64> {
+    Some(core::arch::wasm32::memory_size(0) as u64 * 65536)
+}
+
 pub struct Waos;
 
 impl Platform for Waos {

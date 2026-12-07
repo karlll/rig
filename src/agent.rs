@@ -87,6 +87,33 @@ pub enum StopReason {
     Api(ApiError),
 }
 
+impl std::fmt::Display for StopReason {
+    /// One line, as rig prints it after `stopped: `.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StopReason::StepLimit { steps } => write!(f, "step limit reached ({steps} steps)"),
+            StopReason::TokenLimit { used, limit } => {
+                write!(f, "token limit reached ({used} of {limit} tokens)")
+            }
+            StopReason::TimeLimit { elapsed } => {
+                write!(f, "time limit reached ({:.1} s)", elapsed.as_secs_f64())
+            }
+            StopReason::HistoryLimit { bytes, limit } => {
+                write!(f, "history limit reached ({bytes} of {limit} bytes)")
+            }
+            StopReason::Repetition { tool, count } => write!(
+                f,
+                "repetition: the same {tool} call gave the same result {count} times"
+            ),
+            StopReason::Stalled { replies } => write!(
+                f,
+                "stalled: {replies} replies in a row with neither a tool call nor an answer"
+            ),
+            StopReason::Api(e) => write!(f, "model API error: {e}"),
+        }
+    }
+}
+
 /// The four parts of a run (D5): the model, its memory (built per run), the tools, and
 /// the limits the guards enforce.
 pub struct Agent<'a> {

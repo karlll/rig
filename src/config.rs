@@ -1,5 +1,6 @@
 //! What rig needs to reach valet (`Config`) and every limit that makes a run end
 //! (`Limits`). Defaults as in `docs/plans/m0.md`, "Configuration and the command line".
+//! `Config` comes from the environment (D13); there is no config file.
 
 use std::fmt;
 use std::time::Duration;
@@ -28,6 +29,41 @@ impl fmt::Debug for Config {
             .finish()
     }
 }
+
+impl Config {
+    /// `RIG_BASE_URL`, `RIG_API_KEY` and `RIG_MODEL` from the process environment.
+    pub fn from_env() -> Result<Config, ConfigError> {
+        Config::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// The same, reading each variable through `lookup`. A variable that is set but empty
+    /// counts as not set.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, ConfigError> {
+        let get = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
+        Ok(Config {
+            base_url: get("RIG_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_owned()),
+            api_key: get("RIG_API_KEY").ok_or(ConfigError::Missing("RIG_API_KEY"))?,
+            model: get("RIG_MODEL").unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
+        })
+    }
+}
+
+/// Why the environment gives no usable `Config`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigError {
+    /// A required variable is not set (or empty).
+    Missing(&'static str),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::Missing(name) => write!(f, "{name} is not set"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
 
 /// Every bound on a run. `Limits::default()` holds the documented defaults.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,5 +130,48 @@ mod tests {
         let s = format!("{c:?}");
         assert!(!s.contains("sekrit-token"), "{s}");
         assert!(s.contains(DEFAULT_MODEL));
+    }
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn from_lookup_defaults() {
+        let c = Config::from_lookup(env(&[("RIG_API_KEY", "tok")])).unwrap();
+        assert_eq!(c.base_url, DEFAULT_BASE_URL);
+        assert_eq!(c.api_key, "tok");
+        assert_eq!(c.model, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn from_lookup_overrides() {
+        let c = Config::from_lookup(env(&[
+            ("RIG_BASE_URL", "http://valet:9000/v1"),
+            ("RIG_API_KEY", "tok"),
+            ("RIG_MODEL", "some/model"),
+        ]))
+        .unwrap();
+        assert_eq!(c.base_url, "http://valet:9000/v1");
+        assert_eq!(c.model, "some/model");
+    }
+
+    #[test]
+    fn from_lookup_missing_key_names_the_variable() {
+        let err = Config::from_lookup(env(&[("RIG_MODEL", "m")])).unwrap_err();
+        assert_eq!(err, ConfigError::Missing("RIG_API_KEY"));
+        assert_eq!(err.to_string(), "RIG_API_KEY is not set");
+    }
+
+    #[test]
+    fn from_lookup_empty_counts_as_unset() {
+        let err = Config::from_lookup(env(&[("RIG_API_KEY", " ")])).unwrap_err();
+        assert_eq!(err, ConfigError::Missing("RIG_API_KEY"));
+        let c = Config::from_lookup(env(&[("RIG_API_KEY", "t"), ("RIG_BASE_URL", "")])).unwrap();
+        assert_eq!(c.base_url, DEFAULT_BASE_URL);
     }
 }

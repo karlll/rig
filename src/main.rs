@@ -1,9 +1,467 @@
+//! `rig "task"`: one run, from the command line (D14). The answer goes to stdout; tool
+//! calls, retries, the stop reason and `--stats` go to stderr. Exit codes: 0 an answer,
+//! 2 usage or configuration, 3 stopped by a guard, 4 stopped by an API error
+//! (plans/m0.md, "Output and exit codes").
+
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
+use std::time::Duration;
+
+use rig::agent::{Agent, Event, Outcome, Stats, StopReason};
+use rig::api::ApiError;
+use rig::client::ModelClient;
+use rig::config::{Config, Limits};
+use rig::platform::{Host, RunLimits, peak_memory};
+use rig::tools::{Confirm, Registry, ShellTool};
+
+const USAGE: &str =
+    "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
+
+Runs one task with a model reached through valet and prints the answer.
+
+  --max-steps N     model calls per run (default 30)
+  --max-tokens N    tokens per run (default 200000)
+  --max-seconds N   wall-clock seconds per run, not counting y/n prompts (default 600)
+  --stats           print steps, tokens, time, history size and peak memory at the end
+
+Environment: RIG_API_KEY (the valet token, required), RIG_BASE_URL
+(default http://127.0.0.1:8080/v1), RIG_MODEL (default deepseek/deepseek-v4.1-flash-1017).
+
+Exit codes: 0 an answer, 2 usage or configuration error, 3 stopped by a limit,
+4 stopped by a model API error.";
+
+const EXIT_ANSWER: u8 = 0;
+const EXIT_USAGE: u8 = 2;
+const EXIT_GUARD: u8 = 3;
+const EXIT_API: u8 = 4;
+
+/// How much of a tool call's arguments goes on its stderr line.
+const SHOWN_ARGUMENTS: usize = 200;
+/// The longest answer line read at a y/n prompt.
+const MAX_ANSWER_LINE: u64 = 1024;
 
 fn main() -> ExitCode {
     #[cfg(target_os = "wasi")]
     waos::link_startup();
 
-    eprintln!("rig: not implemented yet");
-    ExitCode::from(2)
+    ExitCode::from(run())
+}
+
+fn run() -> u8 {
+    let args = match std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect::<Result<Vec<String>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => return usage_error("an argument is not valid UTF-8"),
+    };
+    let cli = match parse_args(args, Limits::default()) {
+        Ok(Parsed::Run(cli)) => cli,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return EXIT_ANSWER;
+        }
+        Err(e) => return usage_error(&e),
+    };
+    let config = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("rig: {e}: set it to your valet token");
+            return EXIT_USAGE;
+        }
+    };
+
+    let mut confirm = TerminalConfirm::new(io::stdin().is_terminal());
+    let limits = cli.limits;
+    let (outcome, stats) = {
+        let mut agent = Agent {
+            client: ModelClient::new(&Host, &config, &limits),
+            tools: Registry::with_file_tools(limits.tool_output).with(ShellTool::new(
+                &Host,
+                &mut confirm,
+                RunLimits::from_limits(&limits),
+            )),
+            limits: limits.clone(),
+        };
+        agent.run(&cli.task, &mut print_event)
+    };
+
+    let code = match outcome {
+        Outcome::Answer(text) => {
+            let mut out = io::stdout().lock();
+            // A closed stdout (`rig … | head -0`) is not worth a panic.
+            let _ = out.write_all(text.as_bytes());
+            if !text.ends_with('\n') {
+                let _ = out.write_all(b"\n");
+            }
+            let _ = out.flush();
+            EXIT_ANSWER
+        }
+        Outcome::Stopped(stop) => {
+            eprintln!("rig: stopped: {stop}");
+            if let StopReason::Api(ApiError::Unreachable { .. }) = stop {
+                eprintln!("{}", unreachable_hint(&config.base_url));
+            }
+            exit_code(&stop)
+        }
+    };
+    if cli.stats {
+        eprintln!("rig: {}", stats_line(&stats, peak_memory()));
+    }
+    code
+}
+
+fn usage_error(message: &str) -> u8 {
+    eprintln!("rig: {message}\n\n{USAGE}");
+    EXIT_USAGE
+}
+
+/// The command line, parsed.
+#[derive(Debug, Clone, PartialEq)]
+struct Cli {
+    limits: Limits,
+    stats: bool,
+    task: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Parsed {
+    Run(Cli),
+    Help,
+}
+
+/// Parses the flags and the one task argument, starting from `limits`. Flags take their
+/// value as the next argument or after `=`; `--` ends the flags.
+fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<Parsed, String> {
+    let mut cli = Cli {
+        limits,
+        stats: false,
+        task: String::new(),
+    };
+    let mut task: Option<String> = None;
+    let mut args = args.into_iter();
+    let mut flags_done = false;
+    while let Some(arg) = args.next() {
+        if flags_done || !arg.starts_with('-') || arg == "-" {
+            if task.is_some() {
+                return Err(format!(
+                    "unexpected argument `{arg}`: give the task as one argument, in quotes"
+                ));
+            }
+            task = Some(arg);
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_owned(), Some(v.to_owned())),
+            None => (arg.clone(), None),
+        };
+        let mut value = || -> Result<u64, String> {
+            let v = inline
+                .clone()
+                .or_else(|| args.next())
+                .ok_or_else(|| format!("{flag} needs a number"))?;
+            match v.parse::<u64>() {
+                Ok(n) if n > 0 => Ok(n),
+                _ => Err(format!("{flag} needs a positive whole number, not `{v}`")),
+            }
+        };
+        match flag.as_str() {
+            "--" if inline.is_none() => flags_done = true,
+            "-h" | "--help" if inline.is_none() => return Ok(Parsed::Help),
+            "--stats" if inline.is_none() => cli.stats = true,
+            "--max-steps" => {
+                cli.limits.max_steps =
+                    u32::try_from(value()?).map_err(|_| "--max-steps is too large".to_owned())?
+            }
+            "--max-tokens" => cli.limits.max_tokens = value()?,
+            "--max-seconds" => cli.limits.max_time = Duration::from_secs(value()?),
+            _ => return Err(format!("unknown option `{arg}`")),
+        }
+    }
+    match task {
+        Some(t) if !t.trim().is_empty() => cli.task = t,
+        Some(_) => return Err("the task is empty".to_owned()),
+        None => return Err("no task given".to_owned()),
+    }
+    Ok(Parsed::Run(cli))
+}
+
+/// 3 for a guard, 4 for an API error.
+fn exit_code(stop: &StopReason) -> u8 {
+    match stop {
+        StopReason::Api(_) => EXIT_API,
+        _ => EXIT_GUARD,
+    }
+}
+
+fn unreachable_hint(base_url: &str) -> String {
+    format!(
+        "rig: is valet running at {base_url} (RIG_BASE_URL)? In waos, also check that the \
+         browser has not blocked the page's Loopback network permission."
+    )
+}
+
+/// Prints an event as one stderr line.
+fn print_event(event: Event) {
+    match event {
+        Event::ToolCall {
+            step,
+            name,
+            arguments,
+        } => eprintln!("rig: [{step}] {name}: {}", show_arguments(arguments)),
+        Event::ToolResult { .. } => {}
+        Event::Retry {
+            attempt,
+            wait,
+            reason,
+        } => eprintln!(
+            "rig: model call failed ({reason}); trying again in {} (attempt {attempt})",
+            seconds(wait)
+        ),
+    }
+}
+
+/// A tool call's arguments on one line: the value alone when there is one string
+/// argument (`ls -la`, a path), else the JSON; cut at `SHOWN_ARGUMENTS` bytes.
+fn show_arguments(arguments: &str) -> String {
+    let single = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
+        .ok()
+        .filter(|m| m.len() == 1)
+        .and_then(|m| m.into_iter().next())
+        .and_then(|(_, v)| v.as_str().map(str::to_owned));
+    let mut text = single
+        .unwrap_or_else(|| arguments.trim().to_owned())
+        .replace(['\n', '\r'], " ");
+    if text.len() > SHOWN_ARGUMENTS {
+        text.truncate(text.floor_char_boundary(SHOWN_ARGUMENTS));
+        text.push('…');
+    }
+    text
+}
+
+/// `4 s`, or `0.3 s` for a wait cut short.
+fn seconds(d: Duration) -> String {
+    if d.subsec_millis() == 0 {
+        format!("{} s", d.as_secs())
+    } else {
+        format!("{:.1} s", d.as_secs_f64())
+    }
+}
+
+fn stats_line(stats: &Stats, peak: Option<u64>) -> String {
+    let peak = peak.map_or_else(
+        || "unknown".to_owned(),
+        |b| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0)),
+    );
+    format!(
+        "stats: {} steps, {} tokens, {:.1} s, {} history bytes, peak memory {peak}",
+        stats.steps,
+        stats.tokens,
+        stats.elapsed.as_secs_f64(),
+        stats.history_bytes,
+    )
+}
+
+/// Asks on the terminal before each shell command (D16). When stdin is not a terminal,
+/// every command is refused without asking, and that is said once.
+struct TerminalConfirm {
+    interactive: bool,
+    told: bool,
+}
+
+impl TerminalConfirm {
+    fn new(interactive: bool) -> TerminalConfirm {
+        TerminalConfirm {
+            interactive,
+            told: false,
+        }
+    }
+}
+
+impl Confirm for TerminalConfirm {
+    fn confirm(&mut self, command: &str) -> bool {
+        if !self.interactive {
+            if !self.told {
+                eprintln!(
+                    "rig: stdin is not a terminal, so shell commands are refused without asking"
+                );
+                self.told = true;
+            }
+            return false;
+        }
+        eprint!("rig: run `{command}`? [y/N] ");
+        let _ = io::stderr().flush();
+        let mut line = String::new();
+        // One line, bounded; end of input or an error is a no.
+        match io::stdin()
+            .lock()
+            .take(MAX_ANSWER_LINE)
+            .read_line(&mut line)
+        {
+            Ok(0) | Err(_) => {
+                eprintln!();
+                false
+            }
+            Ok(_) => is_yes(&line),
+        }
+    }
+}
+
+/// `y` or `yes`, in any case, with surrounding blanks.
+fn is_yes(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Parsed, String> {
+        parse_args(args.iter().map(|s| s.to_string()), Limits::default())
+    }
+
+    fn cli(args: &[&str]) -> Cli {
+        match parse(args) {
+            Ok(Parsed::Run(c)) => c,
+            other => panic!("{args:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn defaults() {
+        let c = cli(&["list the files"]);
+        assert_eq!(c.task, "list the files");
+        assert_eq!(c.limits, Limits::default());
+        assert!(!c.stats);
+    }
+
+    #[test]
+    fn overrides() {
+        let c = cli(&[
+            "--max-steps",
+            "5",
+            "--max-tokens=1000",
+            "--stats",
+            "--max-seconds",
+            "60",
+            "do it",
+        ]);
+        assert_eq!(c.limits.max_steps, 5);
+        assert_eq!(c.limits.max_tokens, 1000);
+        assert_eq!(c.limits.max_time, Duration::from_secs(60));
+        assert!(c.stats);
+        assert_eq!(c.task, "do it");
+        // The flags change only their own limits.
+        let d = Limits::default();
+        assert_eq!(
+            (c.limits.max_history, c.limits.shell_timeout),
+            (d.max_history, d.shell_timeout)
+        );
+    }
+
+    #[test]
+    fn flags_after_the_task_and_double_dash() {
+        assert_eq!(cli(&["task", "--stats"]).task, "task");
+        assert_eq!(cli(&["--", "--stats"]).task, "--stats");
+    }
+
+    #[test]
+    fn unknown_flag() {
+        let e = parse(&["--max-step", "3", "task"]).unwrap_err();
+        assert!(e.contains("unknown option `--max-step`"), "{e}");
+        assert!(parse(&["--stats=yes", "task"]).is_err());
+    }
+
+    #[test]
+    fn missing_task() {
+        assert_eq!(parse(&[]).unwrap_err(), "no task given");
+        assert_eq!(parse(&["--stats"]).unwrap_err(), "no task given");
+        assert_eq!(parse(&["  "]).unwrap_err(), "the task is empty");
+    }
+
+    #[test]
+    fn two_tasks() {
+        let e = parse(&["list", "files"]).unwrap_err();
+        assert!(e.contains("in quotes"), "{e}");
+    }
+
+    #[test]
+    fn bad_values() {
+        for args in [
+            &["--max-steps"][..],
+            &["--max-steps", "task"],
+            &["--max-steps", "0", "task"],
+            &["--max-steps", "-1", "task"],
+            &["--max-tokens", "1e5", "task"],
+            &["--max-steps", "99999999999", "task"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn help() {
+        assert_eq!(parse(&["--help"]), Ok(Parsed::Help));
+        assert_eq!(parse(&["-h", "task"]), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn exit_codes() {
+        assert_eq!(exit_code(&StopReason::StepLimit { steps: 3 }), 3);
+        assert_eq!(exit_code(&StopReason::Stalled { replies: 2 }), 3);
+        assert_eq!(
+            exit_code(&StopReason::TimeLimit {
+                elapsed: Duration::from_secs(1)
+            }),
+            3
+        );
+        let unreachable = ApiError::Unreachable {
+            detail: "refused".into(),
+        };
+        assert_eq!(exit_code(&StopReason::Api(unreachable)), 4);
+    }
+
+    #[test]
+    fn arguments_on_one_line() {
+        assert_eq!(show_arguments(r#"{"command":"ls -la"}"#), "ls -la");
+        assert_eq!(show_arguments(r#"{"path":"a\nb"}"#), "a b");
+        assert_eq!(show_arguments(r#"{"a":1,"b":"x"}"#), r#"{"a":1,"b":"x"}"#);
+        assert_eq!(show_arguments("not json"), "not json");
+        let long = format!(r#"{{"command":"{}"}}"#, "é".repeat(300));
+        let shown = show_arguments(&long);
+        assert!(
+            shown.len() <= SHOWN_ARGUMENTS + '…'.len_utf8(),
+            "{}",
+            shown.len()
+        );
+        assert!(shown.ends_with('…'));
+    }
+
+    #[test]
+    fn yes_answers() {
+        for y in ["y\n", "Y\n", "yes\n", " YES \r\n"] {
+            assert!(is_yes(y), "{y:?}");
+        }
+        for n in ["\n", "n\n", "no\n", "yy\n", "sure\n", ""] {
+            assert!(!is_yes(n), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn wait_and_stats_formatting() {
+        assert_eq!(seconds(Duration::from_secs(4)), "4 s");
+        assert_eq!(seconds(Duration::from_millis(300)), "0.3 s");
+        let stats = Stats {
+            steps: 3,
+            tokens: 300,
+            elapsed: Duration::from_millis(1500),
+            history_bytes: 2048,
+        };
+        assert_eq!(
+            stats_line(&stats, Some(3 * 1024 * 1024)),
+            "stats: 3 steps, 300 tokens, 1.5 s, 2048 history bytes, peak memory 3.0 MiB"
+        );
+        assert!(stats_line(&stats, None).ends_with("peak memory unknown"));
+    }
 }
