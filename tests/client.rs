@@ -59,6 +59,7 @@ fn call_with(base_url: String, limits: &Limits, deadline: Duration) -> Outcome {
                 wait,
                 reason,
             } => events.push((attempt, wait, reason.to_owned())),
+            e => panic!("the client reports only retries, got {e:?}"),
         },
     );
     let elapsed = start.elapsed();

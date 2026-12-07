@@ -1,14 +1,62 @@
-//! The agent loop (architecture.md § 3). So far `Event`, which the model client reports
-//! its retries with, and `StopReason`, which the guards return; the loop itself and
-//! `Outcome` come with T8.
+//! The agent loop (architecture.md § 3, D5, D9): ask the model, run the tools it asks
+//! for, feed the results back, until it answers or a guard stops the run.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::api::ApiError;
+use crate::api::{ApiError, Message, ToolCall};
+use crate::client::ModelClient;
+use crate::config::Limits;
+use crate::guards::{Budget, NUDGE, Repetition, Stall, StallVerdict};
+use crate::history::History;
+use crate::tools::Registry;
+
+/// What the model is told about itself before the task. The working directory follows it.
+pub const SYSTEM_PROMPT: &str = "You are rig, a small agent that completes a task for the \
+user by calling tools. You can read files (read_file), list directories (list_dir) and run \
+shell commands (shell); the user confirms each shell command and may refuse it. Tool \
+results are cut when long, which the result says. Work in small steps, and do not repeat \
+a call that has already given its result. When the task is done, reply with the final \
+answer as plain text and no tool call.";
+
+/// The result of a call that was not run because the run stopped before it.
+pub const NOT_RUN: &str = "error: not run, the run was stopped";
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// The model's final answer.
+    Answer(String),
+    Stopped(StopReason),
+}
+
+/// What a run used, for `--stats`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stats {
+    /// Model calls made.
+    pub steps: u32,
+    /// Tokens, as counted for the budget.
+    pub tokens: u64,
+    /// Wall-clock time, less time spent waiting for the user.
+    pub elapsed: Duration,
+    /// The history's serialized size at the end.
+    pub history_bytes: usize,
+}
 
 /// Something worth telling the person running rig, as it happens.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event<'a> {
+    /// The model asked for a tool call, about to run. `step` is the model call it came from.
+    ToolCall {
+        step: u32,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    /// A tool call finished; its result, as the model sees it, is `bytes` long.
+    ToolResult {
+        step: u32,
+        name: &'a str,
+        bytes: usize,
+    },
     /// The model call failed and will be tried again after `wait`: a retry (`Transient`)
     /// or a wait for a 429 (`RateLimited`). `attempt` counts the attempts of this call,
     /// the next one included (2 for the first retry). `reason` is the error's text.
@@ -37,4 +85,175 @@ pub enum StopReason {
     Stalled { replies: u32 },
     /// A model API error that retrying cannot fix.
     Api(ApiError),
+}
+
+/// The four parts of a run (D5): the model, its memory (built per run), the tools, and
+/// the limits the guards enforce.
+pub struct Agent<'a> {
+    pub client: ModelClient<'a>,
+    pub tools: Registry<'a>,
+    pub limits: Limits,
+}
+
+impl Agent<'_> {
+    /// Runs `task` to an answer or a stop (architecture.md § 3, plans/m0.md "The loop").
+    /// Every way out is an `Outcome`; nothing here waits without a bound.
+    pub fn run(&mut self, task: &str, on_event: &mut dyn FnMut(Event)) -> (Outcome, Stats) {
+        let start = Instant::now();
+        let mut budget = Budget::new(&self.limits, start);
+        let mut repetition = Repetition::new(self.limits.repeat_window, self.limits.repeat_limit);
+        let mut stall = Stall::new(self.limits.stall_limit);
+        let schemas = self.tools.schemas();
+
+        let mut history = History::new();
+        history.push(Message::System {
+            content: system_prompt(),
+        });
+        history.push(Message::User {
+            content: task.to_owned(),
+        });
+
+        let outcome = loop {
+            // 2. The hard limits, before every model call.
+            let now = Instant::now();
+            if let Err(stop) = budget.check(&history, now) {
+                break Outcome::Stopped(stop);
+            }
+
+            // 3. One model call, bounded by the time left.
+            let deadline = now + budget.remaining(now);
+            let (response, cost) =
+                match self
+                    .client
+                    .call(history.messages(), &schemas, deadline, on_event)
+                {
+                    Ok(r) => r,
+                    Err(e) => break Outcome::Stopped(api_stop(e, &budget)),
+                };
+            budget.record_call(&cost);
+            let step = budget.steps();
+            let choice = response
+                .choices
+                .into_iter()
+                .next()
+                .expect("ChatResponse::parse rejects a response without choices");
+
+            // 4.–5. Remember the reply; a reply with nothing in it is a stall.
+            let verdict = stall.observe(&choice);
+            let (content, calls) = match choice.message {
+                Message::Assistant {
+                    content,
+                    tool_calls,
+                } => (content, tool_calls),
+                // Not an assistant message: kept as an empty one, which `Stall` counted.
+                _ => (None, Vec::new()),
+            };
+            history.push(Message::Assistant {
+                content: content.clone(),
+                tool_calls: calls.clone(),
+            });
+            match verdict {
+                StallVerdict::Stop(stop) => break Outcome::Stopped(stop),
+                StallVerdict::Nudge => {
+                    history.push(Message::User {
+                        content: NUDGE.to_owned(),
+                    });
+                    continue;
+                }
+                StallVerdict::Ok => {}
+            }
+
+            // 6. No tool calls (and, not being a stall, some text): the answer.
+            if calls.is_empty() {
+                break Outcome::Answer(content.unwrap_or_default());
+            }
+
+            // 7. Each tool call in order, each result its own message.
+            if let Err(stop) = self.run_calls(
+                step,
+                &calls,
+                &mut history,
+                &mut budget,
+                &mut repetition,
+                on_event,
+            ) {
+                break Outcome::Stopped(stop);
+            }
+            // 8. Again.
+        };
+
+        let stats = Stats {
+            steps: budget.steps(),
+            tokens: budget.tokens(),
+            elapsed: budget.elapsed(Instant::now()),
+            history_bytes: history.bytes(),
+        };
+        (outcome, stats)
+    }
+
+    /// Runs one reply's tool calls in order. A repetition stops the run, but only after
+    /// every call has a result in the history, so the history stays a valid conversation:
+    /// the calls after the one that tripped it are answered with [`NOT_RUN`].
+    fn run_calls(
+        &mut self,
+        step: u32,
+        calls: &[ToolCall],
+        history: &mut History,
+        budget: &mut Budget,
+        repetition: &mut Repetition,
+        on_event: &mut dyn FnMut(Event),
+    ) -> Result<(), StopReason> {
+        let mut stop = None;
+        for call in calls {
+            let (name, arguments) = (
+                call.function.name.as_str(),
+                call.function.arguments.as_str(),
+            );
+            let result = if stop.is_some() {
+                NOT_RUN.to_owned()
+            } else {
+                on_event(Event::ToolCall {
+                    step,
+                    name,
+                    arguments,
+                });
+                let result = self.tools.run(call);
+                budget.pause(self.tools.take_paused());
+                on_event(Event::ToolResult {
+                    step,
+                    name,
+                    bytes: result.len(),
+                });
+                if let Err(s) = repetition.observe(name, arguments, &result) {
+                    stop = Some(s);
+                }
+                result
+            };
+            history.push(Message::Tool {
+                tool_call_id: call.id.clone(),
+                content: result,
+            });
+        }
+        stop.map_or(Ok(()), Err)
+    }
+}
+
+/// The system prompt with the working directory.
+fn system_prompt() -> String {
+    let cwd = std::env::current_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_else(|e| format!("unknown ({e})"));
+    format!("{SYSTEM_PROMPT}\n\nWorking directory: {cwd}")
+}
+
+/// The stop for a model call that failed. A `Transient` error after which no time is left
+/// was ended by the deadline, not the network: that is the time limit.
+fn api_stop(e: ApiError, budget: &Budget) -> StopReason {
+    let now = Instant::now();
+    match e {
+        ApiError::Transient { .. } if budget.remaining(now).is_zero() => StopReason::TimeLimit {
+            elapsed: budget.elapsed(now),
+        },
+        e => StopReason::Api(e),
+    }
 }

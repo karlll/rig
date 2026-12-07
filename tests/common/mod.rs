@@ -284,6 +284,25 @@ pub fn tool_call(name: &str, args: Value) -> Scripted {
     )
 }
 
+/// The model asks for several tool calls in one reply, in this order.
+pub fn tool_calls(calls: &[(&str, Value)]) -> Scripted {
+    let calls: Vec<Value> = calls
+        .iter()
+        .map(|(name, args)| {
+            let id = format!("call_{}", NEXT_CALL.fetch_add(1, Ordering::Relaxed));
+            json!({
+                "id": id,
+                "type": "function",
+                "function": {"name": name, "arguments": args.to_string()}
+            })
+        })
+        .collect();
+    completion(
+        json!({"role": "assistant", "content": null, "tool_calls": calls}),
+        "tool_calls",
+    )
+}
+
 /// The model answers with text and no tool calls.
 pub fn answer(text: &str) -> Scripted {
     completion(json!({"role": "assistant", "content": text}), "stop")

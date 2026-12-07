@@ -93,7 +93,9 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 1. **"Done" is a reply without tool calls.** In the chat-completions API the model signals
    that it is finished by answering with no `tool_calls` (`finish_reason: "stop"`).
 2. **A reply may hold several tool calls.** Each one runs, in order, and each result goes
-   into memory as its own `tool` message carrying the call's `tool_call_id`.
+   into memory as its own `tool` message carrying the call's `tool_call_id`. When a
+   guard trips on one of them, the calls after it are not run, but still get a result
+   (`error: not run, the run was stopped`), so the history stays a valid conversation.
 3. **Running out of steps is an outcome, not "nothing".** `RUN` returns either an answer
    or a typed reason for stopping. `MAX_STEPS` is one of several guards.
 4. **Guards are checked at fixed points in every step**, not only by counting steps:
@@ -105,8 +107,8 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 5. **Errors from the model API are classified.** Some end the run, some are waited out,
    some are retried a bounded number of times (see § 4).
 
-The outcome type (`Outcome` comes with the loop; `StopReason` is in `src/agent.rs`, and
-the guards that produce it in `src/guards.rs`):
+The outcome type (`Outcome`, `StopReason` and the loop are in `src/agent.rs`, the guards
+that produce the stops in `src/guards.rs`):
 
 ```rust
 pub enum Outcome {
