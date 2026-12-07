@@ -1,6 +1,6 @@
 # Spike: `hush -c` as the waos shell for the `shell` tool
 
-Status: part 1 **done** (2026-12-06, Karl in waos); part 2 is T7's hand check.
+Status: part 1 **done** (2026-12-06, Karl in waos); part 2 is T10's hand check (moved from T7: rig has no CLI before T9).
 
 ## Question
 
@@ -41,11 +41,13 @@ raw Markdown, `\|` stands for `|`.
 | 7 | `hush -c 'echo "$(ls *.md \| wc -l) md files"'` | `1 md files` |
 | 8 | `hush -c 'echo hi; echo err >&2; exit 3'; echo $?` | `hi`, `err`, `3` (T7's native test command) |
 
-Part 2 needs rig's waos `run_shell` (T7), since nothing at the prompt starts a command in a
-new group and kills that group. T7's hand check runs it: a `shell` call of
-`sleep 30 & x=$(sleep 30); echo done` with a 1 s timeout must return `killed after 1 s`
-within a few seconds, and `ls /proc` must list the same processes afterwards as before the
-run: no `sleep`, `hush` or `busybox` left from it.
+Part 2 needs rig's waos `run_shell` (T7) and its CLI (T9), since nothing at the prompt
+starts a command in a new group and kills that group. T10's hand check runs it, with the
+default 30 s timeout: a task that makes rig run `sleep 60 & x=$(sleep 60); echo done` must
+get `killed after 30 s` after about 30 s, and one that runs `sleep 60 &` must get its
+result at once (since 2026-12-07 the group is also killed when the shell exits, D16).
+`ls /proc` must list the same processes afterwards as before: no `sleep`, `hush` or
+`busybox` left from either.
 
 ## Results
 

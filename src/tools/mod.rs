@@ -6,8 +6,12 @@
 //! as the tool's result, a text starting `error:`.
 
 mod files;
+mod shell;
 
 pub use files::{ListDir, ReadFile};
+pub use shell::{Confirm, DECLINED, ShellTool};
+
+use std::time::Duration;
 
 use crate::api::{ToolCall, ToolSchema};
 
@@ -38,6 +42,11 @@ pub trait Tool {
     /// the result, so a tool may return more than `tool_output`, but should not read
     /// unbounded input to produce it.
     fn run(&mut self, arguments: &serde_json::Value) -> Output;
+    /// Time spent waiting for the user since the last call, which the run's time budget
+    /// does not count (D16). Reading it resets it.
+    fn take_paused(&mut self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// The tools of a run, in the order they are offered to the model.
@@ -70,6 +79,12 @@ impl<'a> Registry<'a> {
 
     pub fn schemas(&self) -> Vec<ToolSchema> {
         self.tools.iter().map(|t| t.schema()).collect()
+    }
+
+    /// Time all tools spent waiting for the user since the last call; resets it. The agent
+    /// passes it to `Budget::pause` after each tool call.
+    pub fn take_paused(&mut self) -> Duration {
+        self.tools.iter_mut().map(|t| t.take_paused()).sum()
     }
 
     /// Runs `call` and returns the observation for the model, at most `tool_output` bytes
@@ -107,13 +122,13 @@ fn cap(out: Output, limit: usize) -> String {
     text
 }
 
-/// The `path` argument, or the error result for its absence.
-fn path_arg(arguments: &serde_json::Value) -> Result<&str, Output> {
-    match arguments.get("path").and_then(|p| p.as_str()) {
+/// The string argument `name`, or the error result for its absence.
+fn string_arg<'v>(arguments: &'v serde_json::Value, name: &str) -> Result<&'v str, Output> {
+    match arguments.get(name).and_then(|p| p.as_str()) {
         Some(p) => Ok(p),
-        None => Err(Output::from(
-            "error: missing string argument `path`".to_owned(),
-        )),
+        None => Err(Output::from(format!(
+            "error: missing string argument `{name}`"
+        ))),
     }
 }
 

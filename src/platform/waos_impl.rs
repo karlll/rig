@@ -1,4 +1,5 @@
-//! waos: HTTP through `waos::net` (the browser's `fetch`). Shell commands arrive in T7.
+//! waos: HTTP through `waos::net` (the browser's `fetch`), shell commands through
+//! `waos::Command` and `waos::signal::kill_group`.
 //!
 //! This file can only be exercised inside waos, so it stays thin.
 
@@ -7,8 +8,16 @@ use std::sync::mpsc;
 use std::thread;
 
 use waos::net::HttpRequest;
+use waos::signal::Signal;
+use waos::{Command, Stdio};
 
-use super::{HttpLimits, Platform, Reply, RunLimits, RunOutput, read_capped};
+use super::{HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise};
+
+/// The shell that runs the `shell` tool's command lines (D17): waos's `/bin/sh` has no
+/// `;`, `&&`, `||`, globbing, `2>` or `$(…)` (`docs/spikes/hush-in-waos.md`).
+pub const SHELL: &str = "/bin/hush";
+/// The shell as the model is told about it.
+pub const SHELL_KIND: &str = "busybox hush, a POSIX-like shell (not bash)";
 
 pub struct Waos;
 
@@ -58,10 +67,46 @@ impl Platform for Waos {
         }
     }
 
-    fn run_shell(&self, _command: &str, _limits: &RunLimits) -> io::Result<RunOutput> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "run_shell: not implemented yet",
-        ))
+    fn run_shell(&self, command: &str, limits: &RunLimits) -> io::Result<RunOutput> {
+        let mut child = Command::new(SHELL)
+            .arg("-c")
+            .arg(command)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        supervise(&mut Shell(child.pid, None), stdout, stderr, limits)
+    }
+}
+
+/// A started shell: its pid, which is also its process group's id, and its exit code once
+/// reaped.
+struct Shell(u32, Option<Option<i32>>);
+
+impl Process for Shell {
+    fn poll_exited(&mut self) -> io::Result<bool> {
+        // waos never reuses a pid within a session, so reaping here is safe: the
+        // `kill_group` that follows cannot reach another group.
+        if self.1.is_none() {
+            self.1 = waos::wait(Some(self.0), true)?.map(|(_, status)| status.code());
+        }
+        Ok(self.1.is_some())
+    }
+
+    fn kill_group(&mut self) -> io::Result<()> {
+        waos::signal::kill_group(self.0, Signal::KILL)
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        if let Some(code) = self.1 {
+            return Ok(code);
+        }
+        match waos::wait(Some(self.0), false)? {
+            Some((_, status)) => Ok(status.code()),
+            None => Err(io::Error::other("wait returned no child")),
+        }
     }
 }

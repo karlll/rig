@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
-use super::{Output, Tool, path_arg, path_schema};
+use super::{Output, Tool, path_schema, string_arg};
 use crate::api::ToolSchema;
 
 /// Entries `list_dir` shows; the rest are counted.
@@ -39,7 +39,7 @@ impl Tool for ReadFile {
     }
 
     fn run(&mut self, arguments: &serde_json::Value) -> Output {
-        let path = match path_arg(arguments) {
+        let path = match string_arg(arguments, "path") {
             Ok(p) => p,
             Err(e) => return e,
         };
@@ -87,7 +87,7 @@ impl Tool for ListDir {
     }
 
     fn run(&mut self, arguments: &serde_json::Value) -> Output {
-        let path = match path_arg(arguments) {
+        let path = match string_arg(arguments, "path") {
             Ok(p) => p,
             Err(e) => return e,
         };
