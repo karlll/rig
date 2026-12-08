@@ -1,6 +1,6 @@
 # rig: milestone outline
 
-*Last updated: 2026-12-06.*
+*Last updated: 2026-12-08.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still needs.
 Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -13,6 +13,8 @@ with the smallest useful set of tools (M0), then tools that act (M1), then memor
 mechanism (D7), and every later part makes runs longer.
 
 ## M0: a guarded loop, on both targets
+
+*Done 2026-12-08: [`plans/m0.md`](plans/m0.md).*
 
 **Goal.** rig runs a task through the ReAct loop to an answer, on macOS and in waos, and
 a loop that does not finish is stopped with a typed reason instead of spending tokens.
