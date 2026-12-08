@@ -60,8 +60,10 @@ be made safe.
 **Scope.** `write_file` (and perhaps an edit tool); a policy for actions with side effects
 beyond M0's per-command y/n (D16), such as allowed commands or a non-interactive mode.
 
-**Decisions needed.** Which tools; how confirmation works when no one is at the terminal;
-per-tool limits.
+**Decisions.** Settled on 2026-12-08 and recorded in `architecture.md` § 6: `write_file`
+and `edit_file` (D19), writes only under the working directory and never under `.git`
+(D20), a prompt with a preview for file changes (D21), `--yes=<tools>` to run without
+prompts (D22, D16), limits on the file tools (D23), and the memory and size budgets (D24).
 
 ## M2: memory that lasts *(outline)*
 
