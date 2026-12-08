@@ -3,7 +3,7 @@ id: "7c35c342-7d74-4422-83c8-71c19bf5004b"
 number: 10
 title: "M0: measure budgets and document running rig"
 createdAt: "2026-12-05T23:39:38.687990Z"
-updatedAt: "2026-12-07T20:19:12.278665Z"
+updatedAt: "2026-12-08T20:06:45.207880Z"
 assignees:
 - "Claude Code"
 categories:
@@ -45,9 +45,9 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 ## Acceptance Criteria
 
 - [x] `cargo test -- --ignored real_model` passes against valet with a token allowing `deepseek/deepseek-v4.1-flash-1017` (run by Karl or with his token in the environment).
-- [ ] The Log holds peak memory for both runs on both targets, and the `.wasm` size.
+- [x] The Log holds peak memory for both runs on both targets, and the `.wasm` size.
 - [ ] Hand check by Karl in waos (script written in the session): the import check passes, `rig` answers a task, a shell command is asked for and refused, and `rig --max-steps 2` on a longer task stops with exit 3.
-- [ ] Hand check by Karl in waos, part 2 of `docs/spikes/hush-in-waos.md` (moved from T7): with the default 30 s shell timeout, a task that makes rig run `sleep 60 & x=$(sleep 60); echo done` gets `killed after 30 s` after about 30 s, and one that runs `sleep 60 &` gets its result at once; `ls /proc` lists no process left from either. The result and verdict go into the spike.
+- [x] Hand check by Karl in waos, part 2 of `docs/spikes/hush-in-waos.md` (moved from T7): with the default 30 s shell timeout, a task that makes rig run `sleep 60 & x=$(sleep 60); echo done` gets `killed after 30 s` after about 30 s, and one that runs `sleep 60 &` gets its result at once; `ls /proc` lists no process left from either. The result and verdict go into the spike.
 - [x] README, architecture and CLAUDE.md updated as required.
 - [x] Standard gates and the waos build.
 
@@ -57,4 +57,5 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 - macOS measurements in the plan's Log (2026-12-07): one step 3.0 MiB; five tool calls 3.3–3.6 MiB; `--stats` equals `/usr/bin/time -l` max RSS. `rig.wasm` 391 853 bytes. waos numbers pending Karl's hand check.
 - `README.md` rewritten for M0 (build, configuration, macOS and waos, flags, confirmation, exit codes, stop reasons). `docs/architecture.md`: *Covers: M0*, *(planned)* removed from § 3.2 and § 5, § 5 is the real layout. `CLAUDE.md`: commands no longer planned; the `real_model` command added.
 - Found while running the gates: `a_background_job_does_not_outlive_its_command` fails about 1 run in 7 under suite load (1 s bound) → #12.
-- Open: the waos measurements in the Log, and both waos hand checks (script given in the session 2026-12-07).
+- waos (Karl, 2026-12-08): one step 3.1 MiB, five tool calls 3.1 MiB; in the Log. Spike part 2 passed; results and verdict in `docs/spikes/hush-in-waos.md`. Hand check 1: answer, y/N prompt and refusal, and the step-limit stop all as expected.
+- Open: the exit code of `rig --max-steps 2 …` in waos was not printed (`echo $?`); hand check 1 stays open until it shows 3.

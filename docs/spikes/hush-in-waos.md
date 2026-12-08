@@ -1,6 +1,6 @@
 # Spike: `hush -c` as the waos shell for the `shell` tool
 
-Status: part 1 **done** (2026-12-06, Karl in waos); part 2 is T10's hand check (moved from T7: rig has no CLI before T9).
+Status: **done**. Part 1 2026-12-06, part 2 2026-12-08 (T10's hand check), both run by Karl in waos.
 
 ## Question
 
@@ -81,6 +81,22 @@ spawn's file actions. `glob()`'s `opendir`/`readdir` evidently fail there, so th
 matches nothing and stays literal. Row 7 failed for the same reason: its glob was in a
 pipeline inside `$(…)`.
 
+Part 2, run by Karl in waos on 2026-12-08 through rig (T10's hand check), default 30 s
+shell timeout, each command confirmed with `y`:
+
+| Step | Result |
+|---|---|
+| `ls /proc` before | `1  2  25  cmdline  self  uptime  version` |
+| `sleep 60 & x=$(sleep 60); echo done` | ok: the tool result was `killed after 30 s` (the model reported it), no `done` |
+| `ls /proc` after | `1  2  35  cmdline  self  uptime  version` |
+| `sleep 60 &` | ok: exit status 0, answered without hitting the timeout |
+| `ls /proc` after | `1  2  44  cmdline  self  uptime  version` |
+
+The one numbered entry besides 1 and 2 changes each time: it is the `ls` reading `/proc`
+(waos never reuses a pid). No `sleep`, `hush` or `busybox` was left after either command.
+The `sleep 60 &` case would have kept a `sleep` alive for 60 s without the kill at the
+shell's exit (D16), and the `/proc` listing right after shows none.
+
 ## Verdict
 
 **hush stays** (D17). It runs everything models usually write: `;`, `&&`, `||`, `2>&1`,
@@ -94,3 +110,7 @@ read the pipe. waos's libc now maps every fd a vfork child uses to the real one
 (`libc/patches/0014-vfork-fd-map.patch`), with `vftest` checks and a hush end-to-end test
 for `ls *.rs | wc -l`. The fix is in the waos image, not the `waos` crate rig links, so
 rig needs no change; under waos older than 0.5.6 the gap remains.
+
+Part 2: **a kill of hush's process group ends hush and everything it started**, both at
+the timeout and when hush exits with a job still in the background. `run_shell` in waos
+(`waos::signal::kill_group`) needs no change.
