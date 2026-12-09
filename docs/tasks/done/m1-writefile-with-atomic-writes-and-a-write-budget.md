@@ -3,7 +3,7 @@ id: "2110f3cf-2594-439a-b31b-4e1ff576ba90"
 number: 15
 title: "M1: write_file with atomic writes and a write budget"
 createdAt: "2026-12-08T20:30:31.831436Z"
-updatedAt: "2026-12-09T17:54:04.007415Z"
+updatedAt: "2026-12-09T19:13:01.515748Z"
 assignees:
 - "Claude Code"
 categories:
@@ -47,7 +47,7 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
       budget are refused before the prompt; a decline and `CannotAsk` write nothing; the
       budget is charged only for written bytes.
 - [x] Standard gates.
-- [ ] Hand check by Karl, in waos (the open facts): `rig "Write hello to /home/t/a.txt"`
+- [x] Hand check by Karl, in waos (the open facts): `rig "Write hello to /home/t/a.txt"`
       run from `/home/t` asks with a preview and writes the file; run again, it replaces it
       (this is `rename` over an existing file); `ln -s` in waos's shell either works (then
       a write through a link changes the target) or is unsupported (noted in the Log).
@@ -63,4 +63,5 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 - Docs: README "Running it" (the prompt, the working-directory rule, atomic writes, the limits) and status line; `architecture.md` § 2 table and § 5 layout.
 - Found on the way: the tool-call line on stderr prints model text without cleaning control characters → #20.
 - `rig.wasm`: 433 663 bytes after this task (budget 524 288, D24).
-- Gates: build, test, clippy, fmt, `cargo waos`, import check, `cargo waos-clippy` all pass. Open: Karl's waos hand check.
+- Gates: build, test, clippy, fmt, `cargo waos`, import check, `cargo waos-clippy` all pass.
+- waos hand check (Karl, 2026-12-09): `current_dir` works; new file and replace (`rename` over an existing file) work; symlinks exist, and a write through `link.txt` was shown as `write a.txt (replaces …)`, changed `a.txt` and kept the link. waos shows all modes as `r-x` though files are writable. Recorded in `docs/waos.md` § 1.

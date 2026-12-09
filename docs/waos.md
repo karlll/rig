@@ -28,6 +28,12 @@ An import from any other module is refused. So the waos build may use plain `std
 | `std::process::Command` | `waos::Command` |
 | Signals | `waos::signal` |
 
+**The file system through `std`, as checked in rig's M1 (2026-12-09):** `std::env::current_dir`
+works; `fs::rename` replaces an existing file; symlinks exist (`ln -s` in the shell,
+`fs::symlink_metadata` and `fs::read_link` from Rust). Permission bits are not enforced:
+`ls -l` shows every file `r-x` and every directory `dr-xr-xr-x`, and they are still
+writable. A model reading `ls -l` may take them for read-only.
+
 ## 2. Project layout
 
 Put everything that is plain `std` in a shared core, and the few non-WASI operations behind one trait with one implementation per target. Only the waos implementation depends on the `waos` crate.
