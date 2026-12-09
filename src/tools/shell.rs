@@ -5,40 +5,10 @@
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+use super::confirm::{CANNOT_ASK, Confirm, DECLINED, Decision, Request};
 use super::{Output, Tool, string_arg};
 use crate::api::ToolSchema;
 use crate::platform::{Platform, RunLimits, RunOutput, SHELL, SHELL_KIND};
-
-/// The result when the user says no.
-pub const DECLINED: &str = "error: the user declined to run this command";
-
-/// The result when there is no one to ask (stdin is not a terminal), so that the model
-/// does not take it for the user's refusal, and knows no shell command will run.
-pub const CANNOT_ASK: &str = "error: not run: rig cannot ask the user to confirm commands \
-(stdin is not a terminal), so no shell command can run in this run";
-
-/// What the user (or the absence of one) said about a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    /// Run it.
-    Yes,
-    /// The user refused.
-    No,
-    /// The user could not be asked; nothing runs.
-    CannotAsk,
-}
-
-impl From<bool> for Decision {
-    fn from(yes: bool) -> Decision {
-        if yes { Decision::Yes } else { Decision::No }
-    }
-}
-
-/// Asks the user whether a command may run.
-pub trait Confirm {
-    /// Ask whether `command` may run. The time spent here is not counted against max_time.
-    fn confirm(&mut self, command: &str) -> Decision;
-}
 
 pub struct ShellTool<'a> {
     platform: &'a dyn Platform,
@@ -95,7 +65,7 @@ impl Tool for ShellTool<'_> {
             Err(e) => return e,
         };
         let asked = Instant::now();
-        let decision = self.confirm.confirm(command);
+        let decision = self.confirm.confirm(&Request::Command { command });
         self.paused += asked.elapsed();
         match decision {
             Decision::Yes => {}
@@ -183,8 +153,11 @@ mod tests {
     }
 
     impl Confirm for FakeConfirm {
-        fn confirm(&mut self, command: &str) -> Decision {
-            self.asked.push(command.to_owned());
+        fn confirm(&mut self, request: &Request) -> Decision {
+            let Request::Command { command } = request else {
+                panic!("the shell asks only about commands: {request:?}")
+            };
+            self.asked.push((*command).to_owned());
             std::thread::sleep(self.delay);
             self.answers.remove(0)
         }

@@ -5,13 +5,17 @@
 //! A tool never fails the run: bad arguments, an unknown tool, a missing file all come back
 //! as the tool's result, a text starting `error:`.
 
+mod confirm;
 mod files;
 mod paths;
 mod shell;
 
+pub use confirm::{
+    CANNOT_ASK, CANNOT_ASK_WRITE, Confirm, DECLINED, DECLINED_WRITE, Decision, Request,
+};
 pub use files::{ListDir, ReadFile};
 pub use paths::{MAX_LINKS, Root, Target};
-pub use shell::{CANNOT_ASK, Confirm, DECLINED, Decision, ShellTool};
+pub use shell::ShellTool;
 
 use std::time::Duration;
 

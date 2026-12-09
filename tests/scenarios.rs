@@ -15,7 +15,7 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::guards::NUDGE;
 use rig::platform::{Host, RunLimits};
-use rig::tools::{Confirm, DECLINED, Decision, Registry, ShellTool};
+use rig::tools::{Confirm, DECLINED, Decision, Registry, Request, ShellTool};
 use serde_json::{Value, json};
 
 /// Answers every question with `answer`, and records the commands.
@@ -25,8 +25,11 @@ struct FakeConfirm {
 }
 
 impl Confirm for FakeConfirm {
-    fn confirm(&mut self, command: &str) -> Decision {
-        self.asked.push(command.to_owned());
+    fn confirm(&mut self, request: &Request) -> Decision {
+        let Request::Command { command } = request else {
+            panic!("only shell commands are asked about: {request:?}")
+        };
+        self.asked.push((*command).to_owned());
         Decision::from(self.answer)
     }
 }

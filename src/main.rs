@@ -12,7 +12,7 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits, peak_memory};
-use rig::tools::{Confirm, Decision, Registry, ShellTool};
+use rig::tools::{Confirm, Decision, Registry, Request, ShellTool};
 
 const USAGE: &str =
     "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
@@ -263,8 +263,9 @@ fn stats_line(stats: &Stats, peak: Option<u64>) -> String {
     )
 }
 
-/// Asks on the terminal before each shell command (D16). When stdin is not a terminal,
-/// nothing is asked and every command gets `CannotAsk`; that is said once on stderr.
+/// Asks on the terminal before each shell command and file change (D16, D21). When stdin
+/// is not a terminal, nothing is asked and every request gets `CannotAsk`; that is said
+/// once on stderr.
 struct TerminalConfirm {
     interactive: bool,
     told: bool,
@@ -280,17 +281,18 @@ impl TerminalConfirm {
 }
 
 impl Confirm for TerminalConfirm {
-    fn confirm(&mut self, command: &str) -> Decision {
+    fn confirm(&mut self, request: &Request) -> Decision {
         if !self.interactive {
             if !self.told {
                 eprintln!(
-                    "rig: stdin is not a terminal, so shell commands are refused without asking"
+                    "rig: stdin is not a terminal, so shell commands and file changes are \
+                     refused without asking (see --yes)"
                 );
                 self.told = true;
             }
             return Decision::CannotAsk;
         }
-        eprint!("rig: run `{command}`? [y/N] ");
+        eprint!("{}", render(request));
         let _ = io::stderr().flush();
         let mut line = String::new();
         // One line, bounded; end of input or an error is a no.
@@ -306,6 +308,96 @@ impl Confirm for TerminalConfirm {
             Ok(_) => Decision::from(is_yes(&line)),
         }
     }
+}
+
+/// Lines of the new content shown before a write.
+const WRITE_PREVIEW: usize = 10;
+/// Lines of each side shown before an edit.
+const EDIT_PREVIEW: usize = 20;
+/// Characters of a preview line shown; the rest is cut and marked with `…`.
+const PREVIEW_LINE: usize = 200;
+
+/// The question for `request`, as printed on stderr, ending in `[y/N] ` with no newline.
+/// Every text from the model in it is passed through `clean`.
+fn render(request: &Request) -> String {
+    match *request {
+        Request::Command { command } => format!("rig: run `{}`? [y/N] ", clean(command)),
+        Request::Write {
+            path,
+            replaces,
+            content,
+        } => {
+            let new = group(content.len() as u64);
+            let size = match replaces {
+                None => format!("new file, {new} bytes"),
+                Some(old) => format!("replaces {} bytes with {new} bytes", group(old)),
+            };
+            let mut text = format!("rig: write {} ({size}):\n", clean(path));
+            preview(&mut text, "  | ", content, WRITE_PREVIEW);
+            text.push_str("rig: write it? [y/N] ");
+            text
+        }
+        Request::Edit {
+            path,
+            old_text,
+            new_text,
+        } => {
+            let mut text = format!("rig: edit {}:\n", clean(path));
+            preview(&mut text, "  - ", old_text, EDIT_PREVIEW);
+            preview(&mut text, "  + ", new_text, EDIT_PREVIEW);
+            text.push_str("rig: apply it? [y/N] ");
+            text
+        }
+    }
+}
+
+/// Appends the first `max` lines of `content`, each after `prefix` and cut at
+/// `PREVIEW_LINE` characters, then `… N more lines` if any are left out.
+fn preview(text: &mut String, prefix: &str, content: &str, max: usize) {
+    let mut lines = content.lines();
+    for line in lines.by_ref().take(max) {
+        text.push_str(prefix);
+        let mut chars = line.chars();
+        text.push_str(&clean(
+            &chars.by_ref().take(PREVIEW_LINE).collect::<String>(),
+        ));
+        if chars.next().is_some() {
+            text.push('…');
+        }
+        text.push('\n');
+    }
+    let more = lines.count();
+    if more > 0 {
+        let s = if more == 1 { "" } else { "s" };
+        text.push_str(&format!("{prefix}… {more} more line{s}\n"));
+    }
+}
+
+/// `s` with every control character other than tab and newline replaced by `?`, so model
+/// text cannot move the cursor, clear the screen or rewrite a line on the terminal.
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() && c != '\t' && c != '\n' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// `n` with its digits grouped in threes by spaces: `1 234 567`.
+fn group(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(d);
+    }
+    out
 }
 
 /// `y` or `yes`, in any case, with surrounding blanks.
@@ -463,5 +555,132 @@ mod tests {
             "stats: 3 steps, 300 tokens, 1.5 s, 2048 history bytes, peak memory 3.0 MiB"
         );
         assert!(stats_line(&stats, None).ends_with("peak memory unknown"));
+    }
+
+    /// `n` numbered lines, `line 1` to `line n`, each ending in a newline.
+    fn numbered(n: usize) -> String {
+        (1..=n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    #[test]
+    fn render_a_command() {
+        assert_eq!(
+            render(&Request::Command { command: "ls -la" }),
+            "rig: run `ls -la`? [y/N] "
+        );
+    }
+
+    #[test]
+    fn render_a_new_file() {
+        let content = "# Todo\n- first item\n";
+        assert_eq!(
+            render(&Request::Write {
+                path: "notes/todo.md",
+                replaces: None,
+                content,
+            }),
+            "rig: write notes/todo.md (new file, 20 bytes):\n  | # Todo\n  | - first item\nrig: write it? [y/N] "
+        );
+    }
+
+    #[test]
+    fn render_a_replacement_cut_at_ten_lines() {
+        let content = numbered(48);
+        let text = render(&Request::Write {
+            path: "src/lib.rs",
+            replaces: Some(2048),
+            content: &content,
+        });
+        let mut want = format!(
+            "rig: write src/lib.rs (replaces 2 048 bytes with {} bytes):\n",
+            content.len()
+        );
+        for i in 1..=10 {
+            want.push_str(&format!("  | line {i}\n"));
+        }
+        want.push_str("  | … 38 more lines\nrig: write it? [y/N] ");
+        assert_eq!(text, want);
+    }
+
+    #[test]
+    fn render_an_edit() {
+        assert_eq!(
+            render(&Request::Edit {
+                path: "src/main.rs",
+                old_text: "let x = 1;",
+                new_text: "let x = 2;\nlet y = 3;",
+            }),
+            "rig: edit src/main.rs:\n  - let x = 1;\n  + let x = 2;\n  + let y = 3;\nrig: apply it? [y/N] "
+        );
+    }
+
+    #[test]
+    fn render_an_edit_cut_at_twenty_lines_each() {
+        let old = numbered(21);
+        let new = numbered(20);
+        let text = render(&Request::Edit {
+            path: "a",
+            old_text: &old,
+            new_text: &new,
+        });
+        assert!(
+            text.contains("  - line 20\n  - … 1 more line\n  + line 1\n"),
+            "{text}"
+        );
+        assert!(!text.contains("line 21"), "{text}");
+        assert!(
+            text.ends_with("  + line 20\nrig: apply it? [y/N] "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn render_cuts_a_long_line_at_200_characters() {
+        let long = "é".repeat(250);
+        let text = render(&Request::Write {
+            path: "a",
+            replaces: None,
+            content: &long,
+        });
+        let line = text.lines().nth(1).unwrap();
+        assert_eq!(line, format!("  | {}…", "é".repeat(200)));
+        let exact = "x".repeat(200);
+        let text = render(&Request::Write {
+            path: "a",
+            replaces: None,
+            content: &exact,
+        });
+        assert_eq!(text.lines().nth(1).unwrap(), format!("  | {exact}"));
+    }
+
+    #[test]
+    fn render_replaces_control_characters() {
+        assert_eq!(
+            render(&Request::Command {
+                command: "echo \x1b[2J\tdone\nls\r"
+            }),
+            "rig: run `echo ?[2J\tdone\nls?`? [y/N] "
+        );
+        let text = render(&Request::Write {
+            path: "a\x1b[2J",
+            replaces: None,
+            content: "x\x1b[2J\ty\x07\n",
+        });
+        assert!(text.starts_with("rig: write a?[2J (new file"), "{text}");
+        assert!(text.contains("\n  | x?[2J\ty?\n"), "{text}");
+        let text = render(&Request::Edit {
+            path: "a",
+            old_text: "\x1b[1A",
+            new_text: "\u{9b}2J",
+        });
+        assert!(text.contains("  - ?[1A\n  + ?2J\n"), "{text}");
+    }
+
+    #[test]
+    fn group_digits_in_threes() {
+        assert_eq!(group(0), "0");
+        assert_eq!(group(999), "999");
+        assert_eq!(group(1234), "1 234");
+        assert_eq!(group(4_194_304), "4 194 304");
     }
 }

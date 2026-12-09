@@ -14,13 +14,13 @@ use rig::agent::{Agent, Outcome};
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits};
-use rig::tools::{Confirm, Decision, Registry, ShellTool};
+use rig::tools::{Confirm, Decision, Registry, Request, ShellTool};
 
 /// The model should not need the shell; if it asks anyway, it is refused.
 struct Refuse;
 
 impl Confirm for Refuse {
-    fn confirm(&mut self, _command: &str) -> Decision {
+    fn confirm(&mut self, _request: &Request) -> Decision {
         Decision::No
     }
 }

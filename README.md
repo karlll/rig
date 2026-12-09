@@ -58,7 +58,9 @@ The answer goes to stdout and nothing else does. stderr gets one line per tool c
 
 Before each shell command rig asks on the terminal: `rig: run `ls -la`? [y/N]`. Only `y`
 or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal (a pipe,
-`< /dev/null`), no command runs, and rig says so once. Commands are killed after 30 s,
+`< /dev/null`), no command runs, and rig says so once. Control characters in what the
+model sends (other than tab and newline) are shown as `?`, so a command cannot move the
+cursor or clear the screen while it is being asked about. Commands are killed after 30 s,
 along with anything they started.
 
 ### On macOS
