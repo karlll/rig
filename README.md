@@ -8,8 +8,8 @@ valet proxy, so it never holds a provider key.
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** M0 — one task per run, three tools (`read_file`, `list_dir`, `shell`), every
-guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+**Status:** M1 in progress — one task per run, four tools (`read_file`, `list_dir`,
+`write_file`, `shell`), every guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Building
@@ -62,6 +62,25 @@ or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal
 model sends (other than tab and newline) are shown as `?`, so a command cannot move the
 cursor or clear the screen while it is being asked about. Commands are killed after 30 s,
 along with anything they started.
+
+`write_file` creates or replaces a whole file, and asks the same way, with a preview:
+
+```
+rig: write notes/todo.md (new file, 1 234 bytes):
+  | # Todo
+  | - first item
+  | … 38 more lines
+rig: write it? [y/N]
+```
+
+It writes only under the working directory: `..`, absolute paths and symlinks are
+followed first, and a path that ends up outside is refused, as is any path under a `.git`
+directory (git runs its hooks without asking). This guards against the model's mistakes;
+it is not a sandbox: an approved shell command can still write anywhere. Reading is not
+limited. A write goes to a temporary file beside the target and is renamed over it, so a
+file is never left half-written; a replaced file keeps its permissions, and writing
+through a symlink changes the file it points to. One file may be at most 512 KiB, and a
+run writes at most 4 MiB in all.
 
 ### On macOS
 

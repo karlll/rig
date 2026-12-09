@@ -2,6 +2,8 @@
 //! `Confirm` answers it with a `Decision`. The tools turn a decision other than `Yes` into
 //! one of the result texts here, so the model can tell a refusal from no one to ask.
 
+use std::cell::RefCell;
+
 /// The shell's result when the user says no.
 pub const DECLINED: &str = "error: the user declined to run this command";
 
@@ -57,4 +59,12 @@ impl From<bool> for Decision {
 pub trait Confirm {
     /// The time spent here is not counted against max_time (D16).
     fn confirm(&mut self, request: &Request) -> Decision;
+}
+
+/// Several tools asking through one `Confirm` (the terminal is one): each holds a
+/// `&RefCell` of it. Asking never calls back into a tool, so the borrow cannot clash.
+impl<C: Confirm + ?Sized> Confirm for &RefCell<C> {
+    fn confirm(&mut self, request: &Request) -> Decision {
+        self.borrow_mut().confirm(request)
+    }
 }

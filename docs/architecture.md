@@ -32,7 +32,7 @@ guards exist before anything that makes a run longer or more expensive.
 |---|---|---|---|
 | **Model** | The LLM that reasons and chooses the next action | An OpenAI-compatible chat-completions client behind the `Platform` trait, reached through valet | M0 |
 | **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit. Persisting and compacting it come later | M0 (bounded history), M2 |
-| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`, `edit_file`) *(planned)* |
+| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`; `edit_file` *(planned)*) |
 | **Planning** | Breaking a task into steps and tracking them | Not yet designed; see `PLAN.md`, M3 | M3 |
 
 ## 3. The core loop
@@ -188,6 +188,7 @@ src/
     files.rs         # read_file, list_dir
     paths.rs         # Root::resolve_for_write: where the file tools may write (D20)
     shell.rs         # shell
+    write.rs         # write_file; WriteBudget, write_atomic
   platform/
     mod.rs           # trait Platform, its types, supervise (timeouts, capped readers), the cfg switch
     native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage)

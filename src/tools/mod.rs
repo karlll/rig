@@ -9,6 +9,7 @@ mod confirm;
 mod files;
 mod paths;
 mod shell;
+mod write;
 
 pub use confirm::{
     CANNOT_ASK, CANNOT_ASK_WRITE, Confirm, DECLINED, DECLINED_WRITE, Decision, Request,
@@ -16,6 +17,7 @@ pub use confirm::{
 pub use files::{ListDir, ReadFile};
 pub use paths::{MAX_LINKS, Root, Target};
 pub use shell::ShellTool;
+pub use write::{WriteBudget, WriteFile, write_atomic};
 
 use std::time::Duration;
 

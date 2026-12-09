@@ -94,6 +94,10 @@ pub struct Limits {
     pub max_retries: u32,
     /// Waits of one model call on 429.
     pub max_rate_waits: u32,
+    /// One file the file tools write or edit, in bytes (D23).
+    pub max_file: usize,
+    /// All bytes the file tools write in one run (D23).
+    pub max_written: u64,
 }
 
 impl Default for Limits {
@@ -112,6 +116,8 @@ impl Default for Limits {
             stall_limit: 2,
             max_retries: 2,
             max_rate_waits: 3,
+            max_file: 512 * 1024,
+            max_written: 4 * 1024 * 1024,
         }
     }
 }

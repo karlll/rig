@@ -3,6 +3,7 @@
 //! 2 usage or configuration, 3 stopped by a guard, 4 stopped by an API error
 //! (plans/m0.md, "Output and exit codes").
 
+use std::cell::RefCell;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits, peak_memory};
-use rig::tools::{Confirm, Decision, Registry, Request, ShellTool};
+use rig::tools::{Confirm, Decision, Registry, Request, Root, ShellTool, WriteBudget, WriteFile};
 
 const USAGE: &str =
     "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
@@ -72,16 +73,35 @@ fn run() -> u8 {
         }
     };
 
-    let mut confirm = TerminalConfirm::new(io::stdin().is_terminal());
+    // The file tools write only under the working directory (D20).
+    let root = match std::env::current_dir().and_then(|cwd| Root::new(&cwd)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("rig: cannot use the working directory: {e}");
+            return EXIT_USAGE;
+        }
+    };
+
+    // One terminal, asked by every tool that acts.
+    let confirm = RefCell::new(TerminalConfirm::new(io::stdin().is_terminal()));
+    let (mut ask_write, mut ask_shell) = (&confirm, &confirm);
     let limits = cli.limits;
+    let budget = WriteBudget::new(limits.max_written);
     let (outcome, stats) = {
         let mut agent = Agent {
             client: ModelClient::new(&Host, &config, &limits),
-            tools: Registry::with_file_tools(limits.tool_output).with(ShellTool::new(
-                &Host,
-                &mut confirm,
-                RunLimits::from_limits(&limits),
-            )),
+            tools: Registry::with_file_tools(limits.tool_output)
+                .with(WriteFile::new(
+                    &root,
+                    &budget,
+                    &mut ask_write,
+                    limits.max_file,
+                ))
+                .with(ShellTool::new(
+                    &Host,
+                    &mut ask_shell,
+                    RunLimits::from_limits(&limits),
+                )),
             limits: limits.clone(),
         };
         agent.run(&cli.task, &mut print_event)
@@ -222,14 +242,18 @@ fn print_event(event: Event) {
     }
 }
 
-/// A tool call's arguments on one line: the value alone when there is one string
-/// argument (`ls -la`, a path), else the JSON; cut at `SHOWN_ARGUMENTS` bytes.
+/// A tool call's arguments on one line: a string `path` argument alone (the file tools),
+/// else the value alone when there is one string argument (`ls -la`), else the JSON; cut
+/// at `SHOWN_ARGUMENTS` bytes.
 fn show_arguments(arguments: &str) -> String {
     let single = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
         .ok()
-        .filter(|m| m.len() == 1)
-        .and_then(|m| m.into_iter().next())
-        .and_then(|(_, v)| v.as_str().map(str::to_owned));
+        .and_then(|mut m| match m.remove("path") {
+            Some(serde_json::Value::String(path)) => Some(path),
+            Some(_) => None,
+            None if m.len() == 1 => m.into_iter().next()?.1.as_str().map(str::to_owned),
+            None => None,
+        });
     let mut text = single
         .unwrap_or_else(|| arguments.trim().to_owned())
         .replace(['\n', '\r'], " ");
@@ -518,6 +542,10 @@ mod tests {
     fn arguments_on_one_line() {
         assert_eq!(show_arguments(r#"{"command":"ls -la"}"#), "ls -la");
         assert_eq!(show_arguments(r#"{"path":"a\nb"}"#), "a b");
+        assert_eq!(
+            show_arguments(r#"{"path":"notes.md","content":"long text"}"#),
+            "notes.md"
+        );
         assert_eq!(show_arguments(r#"{"a":1,"b":"x"}"#), r#"{"a":1,"b":"x"}"#);
         assert_eq!(show_arguments("not json"), "not json");
         let long = format!(r#"{{"command":"{}"}}"#, "é".repeat(300));
