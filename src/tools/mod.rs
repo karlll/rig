@@ -6,9 +6,11 @@
 //! as the tool's result, a text starting `error:`.
 
 mod files;
+mod paths;
 mod shell;
 
 pub use files::{ListDir, ReadFile};
+pub use paths::{MAX_LINKS, Root, Target};
 pub use shell::{CANNOT_ASK, Confirm, DECLINED, Decision, ShellTool};
 
 use std::time::Duration;
