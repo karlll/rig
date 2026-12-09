@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: M0; M1's decisions (D19–D24). Last updated: 2026-12-08.*
+*Covers: M0 and M1. Last updated: 2026-12-09.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan

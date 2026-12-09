@@ -41,6 +41,10 @@ OpenRouter key. rig holds only a valet token. Everything comes from the environm
 
 Use `127.0.0.1`, not `localhost`: in the browser the two are different origins.
 
+valet ties each token to where it is used, so rig needs two: on macOS a token with no
+allowed origins, and in waos one allowed for the waos page's origin. Either one used in the
+other place is refused with `403 origin_not_allowed` (exit 4).
+
 ## Running it
 
 ```

@@ -3,8 +3,9 @@ id: "41afbea7-463f-4235-9500-4c6c18544a61"
 number: 19
 title: "M1: measure the budgets, demo and reader docs"
 createdAt: "2026-12-08T20:30:32.282817Z"
-updatedAt: "2026-12-08T20:30:43.747463Z"
-assignees: []
+updatedAt: "2026-12-09T19:44:34.304833Z"
+assignees:
+- "Claude Code"
 categories:
 - "m1"
 - "docs"
@@ -39,7 +40,13 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] macOS: peak memory ≤ 8 MiB in both runs, recorded in the Log with tokens and steps.
+- [x] macOS: peak memory ≤ 8 MiB in both runs, recorded in the Log with tokens and steps.
 - [ ] waos, by Karl: the same, ≤ 8 MiB.
-- [ ] `cargo test -- --ignored real_model` passes.
-- [ ] Standard gates.
+- [x] `cargo test -- --ignored real_model` passes.
+- [x] Standard gates.
+## Implementation notes
+
+- macOS, 2026-12-09: 4.8 / 4.8 MiB, 8 / 9 steps, 65 401 / 87 897 tokens (details and setup in the m1 Log). real_model passed (2 steps, 1 558 tokens). Gates pass; rig.wasm 446 567 bytes.
+- A valet token with allowed origins (the waos one) is refused for rig on macOS (403 origin_not_allowed); README Configuration now says rig needs one token per place.
+- architecture.md: Covers line moved to M1; no *(planned)* markers were left. README status line and PLAN.md M1 change at the exit check.
+- Waiting for: Karl's waos benchmark and the M1 demo.
