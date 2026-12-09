@@ -17,7 +17,7 @@ pub use confirm::{
 pub use files::{ListDir, ReadFile};
 pub use paths::{MAX_LINKS, Root, Target};
 pub use shell::ShellTool;
-pub use write::{WriteBudget, WriteFile, write_atomic};
+pub use write::{EditFile, WriteBudget, WriteFile, write_atomic};
 
 use std::time::Duration;
 

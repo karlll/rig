@@ -15,10 +15,14 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::guards::NUDGE;
 use rig::platform::{Host, RunLimits};
-use rig::tools::{Confirm, DECLINED, Decision, Registry, Request, ShellTool};
+use rig::tools::{
+    Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget,
+    WriteFile,
+};
 use serde_json::{Value, json};
 
-/// Answers every question with `answer`, and records the commands.
+/// Answers every question with `answer`, and records each: a command as itself, a file
+/// change as `write <path>` or `edit <path>`.
 struct FakeConfirm {
     answer: bool,
     asked: Vec<String>,
@@ -26,10 +30,11 @@ struct FakeConfirm {
 
 impl Confirm for FakeConfirm {
     fn confirm(&mut self, request: &Request) -> Decision {
-        let Request::Command { command } = request else {
-            panic!("only shell commands are asked about: {request:?}")
-        };
-        self.asked.push((*command).to_owned());
+        self.asked.push(match request {
+            Request::Command { command } => (*command).to_owned(),
+            Request::Write { path, .. } => format!("write {path}"),
+            Request::Edit { path, .. } => format!("edit {path}"),
+        });
         Decision::from(self.answer)
     }
 }
@@ -398,4 +403,70 @@ fn an_accepted_shell_command_runs() {
         m.last().unwrap()["content"],
         "exit status: 0\nstdout:\nhello\nstderr: (empty)"
     );
+}
+
+#[test]
+fn a_file_is_written_then_edited() {
+    let tmp = TempDir::new("write-edit");
+    let root = Root::new(&tmp.0).unwrap();
+    let model = FakeModel::start(vec![
+        tool_call(
+            "write_file",
+            json!({"path": "notes/todo.md", "content": "# Todo\n- buy milk\n- call Ada\n"}),
+        ),
+        tool_call(
+            "edit_file",
+            json!({"path": "notes/todo.md", "old_text": "- buy milk\n", "new_text": "- buy oat milk\n"}),
+        ),
+        answer("done"),
+    ]);
+    let config = Config {
+        base_url: model.base_url(),
+        api_key: "valet-test-token".into(),
+        model: "test/model".into(),
+    };
+    let limits = Limits::default();
+    let budget = WriteBudget::new(limits.max_written);
+    let confirm = std::cell::RefCell::new(FakeConfirm {
+        answer: true,
+        asked: Vec::new(),
+    });
+    let (mut ask_write, mut ask_edit) = (&confirm, &confirm);
+    let (outcome, _) = {
+        let mut agent = Agent {
+            client: ModelClient::new(&Host, &config, &limits),
+            tools: Registry::with_file_tools(limits.tool_output)
+                .with(WriteFile::new(
+                    &root,
+                    &budget,
+                    &mut ask_write,
+                    limits.max_file,
+                ))
+                .with(EditFile::new(
+                    &root,
+                    &budget,
+                    &mut ask_edit,
+                    limits.max_file,
+                )),
+            limits: limits.clone(),
+        };
+        agent.run("the task", &mut |_| {})
+    };
+    assert_eq!(outcome, Outcome::Answer("done".into()));
+    assert_eq!(
+        confirm.borrow().asked,
+        ["write notes/todo.md", "edit notes/todo.md"]
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("notes/todo.md")).unwrap(),
+        "# Todo\n- buy oat milk\n- call Ada\n"
+    );
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    let last = requests[2]["messages"].as_array().unwrap();
+    assert_eq!(
+        last.last().unwrap()["content"],
+        "edited notes/todo.md: 29 → 33 bytes"
+    );
+    assert_eq!(budget.used(), 29 + 33);
 }

@@ -3,8 +3,9 @@ id: "d31ae591-c298-44d6-b303-dcaa062401ac"
 number: 16
 title: "M1: edit_file, exact-once replacement"
 createdAt: "2026-12-08T20:30:31.945395Z"
-updatedAt: "2026-12-08T20:30:43.431678Z"
-assignees: []
+updatedAt: "2026-12-09T19:16:46.193241Z"
+assignees:
+- "Claude Code"
 categories:
 - "m1"
 - "tools"

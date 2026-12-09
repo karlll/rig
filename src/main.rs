@@ -13,7 +13,9 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits, peak_memory};
-use rig::tools::{Confirm, Decision, Registry, Request, Root, ShellTool, WriteBudget, WriteFile};
+use rig::tools::{
+    Confirm, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget, WriteFile,
+};
 
 const USAGE: &str =
     "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
@@ -84,7 +86,7 @@ fn run() -> u8 {
 
     // One terminal, asked by every tool that acts.
     let confirm = RefCell::new(TerminalConfirm::new(io::stdin().is_terminal()));
-    let (mut ask_write, mut ask_shell) = (&confirm, &confirm);
+    let (mut ask_write, mut ask_edit, mut ask_shell) = (&confirm, &confirm, &confirm);
     let limits = cli.limits;
     let budget = WriteBudget::new(limits.max_written);
     let (outcome, stats) = {
@@ -95,6 +97,12 @@ fn run() -> u8 {
                     &root,
                     &budget,
                     &mut ask_write,
+                    limits.max_file,
+                ))
+                .with(EditFile::new(
+                    &root,
+                    &budget,
+                    &mut ask_edit,
                     limits.max_file,
                 ))
                 .with(ShellTool::new(

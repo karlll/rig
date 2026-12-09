@@ -1,4 +1,4 @@
-//! The file tools that change files (D19–D23): `write_file`, through a shared
+//! The file tools that change files (D19–D23): `write_file` and `edit_file`, through a shared
 //! `WriteBudget` and `write_atomic`. Each write is checked (`Root::resolve_for_write`, the
 //! size limits, the budget) before the user is asked, so a refused path or an oversized
 //! write is never shown as a question.
@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
 use super::confirm::{CANNOT_ASK_WRITE, Confirm, DECLINED_WRITE, Decision, Request};
@@ -177,17 +177,13 @@ impl Tool for WriteFile<'_> {
         } else {
             None
         };
-        let asked = Instant::now();
-        let decision = self.confirm.confirm(&Request::Write {
+        let request = Request::Write {
             path: &target.shown,
             replaces,
             content,
-        });
-        self.paused += asked.elapsed();
-        match decision {
-            Decision::Yes => {}
-            Decision::No => return Output::from(DECLINED_WRITE.to_owned()),
-            Decision::CannotAsk => return Output::from(CANNOT_ASK_WRITE.to_owned()),
+        };
+        if let Err(refused) = ask(self.confirm, &mut self.paused, &request) {
+            return refused;
         }
         if let Err(e) = write_atomic(&target, content.as_bytes()) {
             return Output::from(format!("error: cannot write {}: {e}", target.shown));
@@ -204,6 +200,196 @@ impl Tool for WriteFile<'_> {
 
     fn take_paused(&mut self) -> Duration {
         std::mem::take(&mut self.paused)
+    }
+}
+
+/// The `edit_file` tool: replaces text that occurs exactly once in a file under the root.
+pub struct EditFile<'a> {
+    root: &'a Root,
+    budget: &'a WriteBudget,
+    confirm: &'a mut dyn Confirm,
+    max_file: usize,
+    paused: Duration,
+}
+
+impl<'a> EditFile<'a> {
+    pub fn new(
+        root: &'a Root,
+        budget: &'a WriteBudget,
+        confirm: &'a mut dyn Confirm,
+        max_file: usize,
+    ) -> EditFile<'a> {
+        EditFile {
+            root,
+            budget,
+            confirm,
+            max_file,
+            paused: Duration::ZERO,
+        }
+    }
+
+    /// The file's text, read with a cap: refused from its metadata when it is over
+    /// `max_file`, and read with `take(max_file + 1)` in case it grew since.
+    fn load(&self, target: &Target) -> Result<String, String> {
+        let shown = &target.shown;
+        let too_big = |n: u64| {
+            format!(
+                "error: {shown} is {n} bytes, over the limit of {} for a file to edit",
+                size(self.max_file as u64)
+            )
+        };
+        if !target.exists {
+            return Err(format!("error: {shown} does not exist"));
+        }
+        let meta =
+            fs::metadata(&target.real).map_err(|e| format!("error: cannot read {shown}: {e}"))?;
+        // A FIFO or a device could block or never end: only regular files are read.
+        if !meta.is_file() {
+            return Err(format!("error: {shown} is not a regular file"));
+        }
+        if meta.len() > self.max_file as u64 {
+            return Err(too_big(meta.len()));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(&target.real)
+            .and_then(|f| f.take(self.max_file as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("error: cannot read {shown}: {e}"))?;
+        if bytes.len() > self.max_file {
+            return Err(too_big(bytes.len() as u64));
+        }
+        String::from_utf8(bytes).map_err(|_| {
+            format!("error: {shown} is not valid UTF-8; edit_file changes only text files")
+        })
+    }
+}
+
+impl Tool for EditFile<'_> {
+    fn name(&self) -> &'static str {
+        "edit_file"
+    }
+
+    fn schema(&self) -> ToolSchema {
+        let description = format!(
+            "Edit a file: replace old_text with new_text. old_text must occur exactly once in \
+             the file, character for character, including whitespace and indentation; \
+             include enough surrounding lines to make it unique. Read the file first. Files \
+             of at most {}. {}",
+            size(self.max_file as u64),
+            where_rule(self.root),
+        );
+        ToolSchema::function(
+            "edit_file",
+            &description,
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The file to edit, relative to the working directory."},
+                    "old_text": {"type": "string", "description": "The exact text to replace; it must occur once in the file."},
+                    "new_text": {"type": "string", "description": "The text to put in its place; empty deletes old_text."}
+                },
+                "required": ["path", "old_text", "new_text"],
+            }),
+        )
+    }
+
+    fn run(&mut self, arguments: &serde_json::Value) -> Output {
+        let (path, old_text, new_text) = match (
+            string_arg(arguments, "path"),
+            string_arg(arguments, "old_text"),
+            string_arg(arguments, "new_text"),
+        ) {
+            (Ok(p), Ok(o), Ok(n)) => (p, o, n),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return e,
+        };
+        if old_text.is_empty() {
+            return Output::from("error: old_text is empty; give the text to replace".to_owned());
+        }
+        let target = match self.root.resolve_for_write(path) {
+            Ok(t) => t,
+            Err(e) => return Output::from(e),
+        };
+        let text = match self.load(&target) {
+            Ok(t) => t,
+            Err(e) => return Output::from(e),
+        };
+        let at = match occurrences(&text, old_text) {
+            (_, 0) => {
+                return Output::from(format!("error: old_text not found in {}", target.shown));
+            }
+            (at, 1) => at,
+            (_, n) => {
+                return Output::from(format!(
+                    "error: old_text occurs {n} times in {}; include more of the surrounding \
+                     text so it occurs once",
+                    target.shown
+                ));
+            }
+        };
+        let old_len = text.len();
+        let new_len = old_len - old_text.len() + new_text.len();
+        if new_len > self.max_file {
+            return Output::from(format!(
+                "error: the edited file would be {new_len} bytes, over the limit of {} for one \
+                 file",
+                size(self.max_file as u64)
+            ));
+        }
+        if let Err(e) = self.budget.check(new_len as u64) {
+            return Output::from(e);
+        }
+        let request = Request::Edit {
+            path: &target.shown,
+            old_text,
+            new_text,
+        };
+        if let Err(refused) = ask(self.confirm, &mut self.paused, &request) {
+            return refused;
+        }
+        let mut edited = String::with_capacity(new_len);
+        edited.push_str(&text[..at]);
+        edited.push_str(new_text);
+        edited.push_str(&text[at + old_text.len()..]);
+        drop(text);
+        if let Err(e) = write_atomic(&target, edited.as_bytes()) {
+            return Output::from(format!("error: cannot write {}: {e}", target.shown));
+        }
+        self.budget.charge(new_len as u64);
+        Output::from(format!(
+            "edited {}: {old_len} → {new_len} bytes",
+            target.shown
+        ))
+    }
+
+    fn take_paused(&mut self) -> Duration {
+        std::mem::take(&mut self.paused)
+    }
+}
+
+/// Where `needle` (not empty) first occurs in `haystack`, and how many times it occurs,
+/// overlapping occurrences included: in `aaa`, `aa` occurs twice, so it is ambiguous.
+fn occurrences(haystack: &str, needle: &str) -> (usize, usize) {
+    let step = needle.chars().next().map_or(1, char::len_utf8);
+    let (mut first, mut count, mut from) = (0, 0, 0);
+    while let Some(i) = haystack[from..].find(needle) {
+        if count == 0 {
+            first = from + i;
+        }
+        count += 1;
+        // Every match starts with the needle's first char, so this is a char boundary.
+        from += i + step;
+    }
+    (first, count)
+}
+
+/// Asks about `request`, adding the time spent to `paused`; a refusal is the tool's result.
+fn ask(confirm: &mut dyn Confirm, paused: &mut Duration, request: &Request) -> Result<(), Output> {
+    let asked = Instant::now();
+    let decision = confirm.confirm(request);
+    *paused += asked.elapsed();
+    match decision {
+        Decision::Yes => Ok(()),
+        Decision::No => Err(Output::from(DECLINED_WRITE.to_owned())),
+        Decision::CannotAsk => Err(Output::from(CANNOT_ASK_WRITE.to_owned())),
     }
 }
 
@@ -254,18 +440,28 @@ mod tests {
         }
     }
 
-    /// Answers from a list and records every request as its rendered path.
+    /// Answers from a list and records every request's path, and an edit's texts.
     struct FakeConfirm {
         answers: Vec<Decision>,
         asked: Vec<String>,
+        edits: Vec<(String, String)>,
     }
 
     impl Confirm for FakeConfirm {
         fn confirm(&mut self, request: &Request) -> Decision {
-            let Request::Write { path, .. } = request else {
-                panic!("write_file asks only about writes: {request:?}")
-            };
-            self.asked.push((*path).to_owned());
+            match request {
+                Request::Write { path, .. } => self.asked.push((*path).to_owned()),
+                Request::Edit {
+                    path,
+                    old_text,
+                    new_text,
+                } => {
+                    self.asked.push((*path).to_owned());
+                    self.edits
+                        .push(((*old_text).to_owned(), (*new_text).to_owned()));
+                }
+                Request::Command { .. } => panic!("the file tools never ask about commands"),
+            }
             self.answers.remove(0)
         }
     }
@@ -274,6 +470,7 @@ mod tests {
         FakeConfirm {
             answers: answers.to_vec(),
             asked: Vec::new(),
+            edits: Vec::new(),
         }
     }
 
@@ -530,6 +727,217 @@ mod tests {
         assert_eq!(
             v["function"]["parameters"]["required"],
             json!(["path", "content"])
+        );
+    }
+
+    fn edit(
+        root: &Root,
+        budget: &WriteBudget,
+        c: &mut FakeConfirm,
+        path: &str,
+        old_text: &str,
+        new_text: &str,
+    ) -> String {
+        EditFile::new(root, budget, c, MAX_FILE)
+            .run(&json!({ "path": path, "old_text": old_text, "new_text": new_text }))
+            .text
+    }
+
+    #[test]
+    fn one_match_is_replaced_and_the_rest_is_byte_identical() {
+        let (_tmp, root) = setup("edit-one");
+        let before = "fn main() {\n    let x = 1;\n}\n\u{e9}\r\n";
+        fs::write(root.display().join("m.rs"), before).unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[Decision::Yes]);
+        let out = edit(&root, &budget, &mut c, "m.rs", "x = 1", "x = 22");
+        assert_eq!(out, "edited m.rs: 33 → 34 bytes");
+        assert_eq!(
+            fs::read(root.display().join("m.rs")).unwrap(),
+            "fn main() {\n    let x = 22;\n}\n\u{e9}\r\n".as_bytes()
+        );
+        assert_eq!(budget.used(), 34);
+        assert!(temp_files(root.display()).is_empty());
+    }
+
+    #[test]
+    fn the_prompt_shows_the_old_and_new_text() {
+        let (_tmp, root) = setup("edit-prompt");
+        fs::write(root.display().join("a.txt"), "one\ntwo\n").unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[Decision::Yes]);
+        edit(&root, &budget, &mut c, "a.txt", "two\n", "");
+        assert_eq!(c.asked, ["a.txt"]);
+        assert_eq!(c.edits, [("two\n".to_owned(), String::new())]);
+        assert_eq!(
+            fs::read_to_string(root.display().join("a.txt")).unwrap(),
+            "one\n"
+        );
+    }
+
+    #[test]
+    fn zero_and_three_matches_change_nothing() {
+        let (_tmp, root) = setup("edit-count");
+        let before = "a = 1\na = 1\na = 1\n";
+        fs::write(root.display().join("f"), before).unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "f", "b = 1", "b = 2"),
+            "error: old_text not found in f"
+        );
+        assert_eq!(
+            edit(&root, &budget, &mut c, "f", "a = 1", "a = 2"),
+            "error: old_text occurs 3 times in f; include more of the surrounding text so it \
+             occurs once"
+        );
+        assert!(c.asked.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.display().join("f")).unwrap(),
+            before
+        );
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn overlapping_matches_count_as_ambiguous() {
+        assert_eq!(occurrences("aaa", "aa"), (0, 2));
+        assert_eq!(occurrences("xé é", "é"), (1, 2));
+        assert_eq!(occurrences("abc", "c"), (2, 1));
+        assert_eq!(occurrences("abc", "d").1, 0);
+    }
+
+    #[test]
+    fn an_empty_old_text_is_an_error() {
+        let (_tmp, root) = setup("edit-empty");
+        fs::write(root.display().join("f"), "x").unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "f", "", "y"),
+            "error: old_text is empty; give the text to replace"
+        );
+        assert!(c.asked.is_empty());
+    }
+
+    #[test]
+    fn a_file_over_max_file_is_refused_without_reading_it() {
+        let (_tmp, root) = setup("edit-sparse");
+        // 16 GiB of holes: reading it would take minutes and the memory to hold it.
+        let file = fs::File::create(root.display().join("huge")).unwrap();
+        file.set_len(1 << 34).unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        let start = Instant::now();
+        let out = edit(&root, &budget, &mut c, "huge", "x", "y");
+        assert_eq!(
+            out,
+            "error: huge is 17179869184 bytes, over the limit of 64 bytes for a file to edit"
+        );
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(c.asked.is_empty());
+    }
+
+    #[test]
+    fn a_result_over_max_file_is_refused() {
+        let (_tmp, root) = setup("edit-grow");
+        let before = "x".repeat(MAX_FILE - 2) + "ab";
+        fs::write(root.display().join("f"), &before).unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[Decision::Yes]);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "f", "ab", "abc"),
+            "error: the edited file would be 65 bytes, over the limit of 64 bytes for one file"
+        );
+        assert!(c.asked.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.display().join("f")).unwrap(),
+            before
+        );
+        // Exactly the limit is fine.
+        let out = edit(&root, &budget, &mut c, "f", "xab", "xyz");
+        assert_eq!(out, "edited f: 64 → 64 bytes");
+    }
+
+    #[test]
+    fn invalid_utf8_is_refused() {
+        let (_tmp, root) = setup("edit-utf8");
+        fs::write(root.display().join("bin"), b"ab\xffcd").unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "bin", "ab", "x"),
+            "error: bin is not valid UTF-8; edit_file changes only text files"
+        );
+        assert_eq!(fs::read(root.display().join("bin")).unwrap(), b"ab\xffcd");
+    }
+
+    #[test]
+    fn a_missing_file_and_a_fifo_are_errors() {
+        let (_tmp, root) = setup("edit-missing");
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "nope", "a", "b"),
+            "error: nope does not exist"
+        );
+        let fifo = root.display().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        // Opening a FIFO for reading would block until a writer comes.
+        assert_eq!(
+            edit(&root, &budget, &mut c, "pipe", "a", "b"),
+            "error: pipe is not a regular file"
+        );
+        assert!(c.asked.is_empty());
+    }
+
+    #[test]
+    fn a_declined_edit_and_the_budget_change_nothing() {
+        let (_tmp, root) = setup("edit-declined");
+        fs::write(root.display().join("f"), "hello").unwrap();
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[Decision::No, Decision::CannotAsk]);
+        assert_eq!(edit(&root, &budget, &mut c, "f", "h", "j"), DECLINED_WRITE);
+        assert_eq!(
+            edit(&root, &budget, &mut c, "f", "h", "j"),
+            CANNOT_ASK_WRITE
+        );
+        assert_eq!(budget.used(), 0);
+        // The whole new file is charged, so a budget smaller than it refuses before asking.
+        let small = WriteBudget::new(4);
+        let mut c = confirm(&[]);
+        assert_eq!(
+            edit(&root, &small, &mut c, "f", "h", "j"),
+            "error: the write budget for this run (4 bytes) is used up; 4 bytes left"
+        );
+        assert!(c.asked.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.display().join("f")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn edit_schema_names_the_root_and_the_arguments() {
+        let (_tmp, root) = setup("edit-schema");
+        let budget = WriteBudget::new(1024);
+        let mut c = confirm(&[]);
+        let tool = EditFile::new(&root, &budget, &mut c, 512 * 1024);
+        let v = serde_json::to_value(tool.schema()).unwrap();
+        assert_eq!(v["function"]["name"], "edit_file");
+        let d = v["function"]["description"].as_str().unwrap();
+        assert!(d.contains("exactly once") && d.contains("512 KiB"), "{d}");
+        assert!(
+            d.contains(&format!("relative to {};", root.display().display())),
+            "{d}"
+        );
+        assert_eq!(
+            v["function"]["parameters"]["required"],
+            json!(["path", "old_text", "new_text"])
         );
     }
 

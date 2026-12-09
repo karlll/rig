@@ -8,8 +8,8 @@ valet proxy, so it never holds a provider key.
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** M1 in progress — one task per run, four tools (`read_file`, `list_dir`,
-`write_file`, `shell`), every guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+**Status:** M1 in progress — one task per run, five tools (`read_file`, `list_dir`,
+`write_file`, `edit_file`, `shell`), every guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Building
@@ -81,6 +81,21 @@ limited. A write goes to a temporary file beside the target and is renamed over 
 file is never left half-written; a replaced file keeps its permissions, and writing
 through a symlink changes the file it points to. One file may be at most 512 KiB, and a
 run writes at most 4 MiB in all.
+
+`edit_file` replaces a piece of text in a file, and asks with the old and new text:
+
+```
+rig: edit src/main.rs:
+  - let x = 1;
+  + let x = 2;
+rig: apply it? [y/N]
+```
+
+The text to replace must occur exactly once in the file; if it is missing, or occurs more
+than once, nothing changes and the model is told how many times it occurs, so it can quote
+more of the surrounding text. It edits only UTF-8 text files of at most 512 KiB, follows the
+same working-directory rule as `write_file`, writes the same atomic way, and counts the
+whole new file against the run's 4 MiB.
 
 ### On macOS
 
