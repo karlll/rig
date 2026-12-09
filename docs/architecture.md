@@ -174,7 +174,7 @@ outside `src/platform/` and `src/main.rs` is plain `std`.
 
 ```
 src/
-  main.rs            # the CLI: flags, Config::from_env, the terminal Confirm and its previews, output, exit codes
+  main.rs            # the CLI: flags (--yes), Config::from_env, the Policy around the terminal Confirm and its previews, output, exit codes
   lib.rs             # the modules below, public so the tests can use them
   config.rs          # Config (RIG_* variables), Limits and their defaults
   api.rs             # chat-completion types; ApiError and its classification
@@ -184,7 +184,7 @@ src/
   agent.rs           # Agent::run, the loop of § 3; Outcome, StopReason, Event, Stats
   tools/
     mod.rs           # Tool trait, Registry (dispatch, the cap on each result)
-    confirm.rs       # Request, Confirm, Decision; the decline and cannot-ask texts
+    confirm.rs       # Request, Confirm, Decision; Grants and Policy (--yes); the decline and cannot-ask texts
     files.rs         # read_file, list_dir
     paths.rs         # Root::resolve_for_write: where the file tools may write (D20)
     shell.rs         # shell

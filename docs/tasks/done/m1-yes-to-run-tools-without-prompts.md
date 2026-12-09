@@ -3,8 +3,9 @@ id: "9951e76a-33c8-4a9f-88bb-432d897d4681"
 number: 17
 title: "M1: --yes to run tools without prompts"
 createdAt: "2026-12-08T20:30:32.058307Z"
-updatedAt: "2026-12-08T20:30:43.536940Z"
-assignees: []
+updatedAt: "2026-12-09T19:29:47.017368Z"
+assignees:
+- "Claude Code"
 categories:
 - "m1"
 - "cli"

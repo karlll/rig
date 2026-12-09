@@ -14,6 +14,7 @@ pub struct ShellTool<'a> {
     platform: &'a dyn Platform,
     confirm: &'a mut dyn Confirm,
     limits: RunLimits,
+    granted: bool,
     paused: Duration,
 }
 
@@ -27,8 +28,16 @@ impl<'a> ShellTool<'a> {
             platform,
             confirm,
             limits,
+            granted: false,
             paused: Duration::ZERO,
         }
+    }
+
+    /// Whether `--yes=shell` lets commands run without asking; the description then does
+    /// not promise that the user confirms them.
+    pub fn granted(mut self, granted: bool) -> ShellTool<'a> {
+        self.granted = granted;
+        self
     }
 }
 
@@ -38,11 +47,15 @@ impl Tool for ShellTool<'_> {
     }
 
     fn schema(&self) -> ToolSchema {
+        let asked = if self.granted {
+            ""
+        } else {
+            " The user confirms each command first and may refuse."
+        };
         let description = format!(
             "Run a command line with {SHELL_KIND} in the working directory and return its \
-             exit status, stdout and stderr. The user confirms each command first and may \
-             refuse. stdin is empty, so nothing interactive works. Commands are killed after \
-             {}; each stream is cut at {} bytes.",
+             exit status, stdout and stderr.{asked} stdin is empty, so nothing interactive \
+             works. Commands are killed after {}; each stream is cut at {} bytes.",
             duration(self.limits.timeout),
             self.limits.max_output,
         );
@@ -299,6 +312,18 @@ mod tests {
         let d = v["function"]["description"].as_str().unwrap();
         assert!(d.contains(SHELL_KIND) && d.contains("30 s"), "{d}");
         assert_eq!(v["function"]["parameters"]["required"], json!(["command"]));
+        assert!(d.contains("The user confirms each command"), "{d}");
+    }
+
+    #[test]
+    fn a_granted_shell_does_not_promise_a_prompt() {
+        let p = platform(ok_output);
+        let mut c = confirm(&[]);
+        let tool = ShellTool::new(&p, &mut c, LIMITS).granted(true);
+        let v = serde_json::to_value(tool.schema()).unwrap();
+        let d = v["function"]["description"].as_str().unwrap();
+        assert!(!d.contains("confirms"), "{d}");
+        assert!(d.contains("stdout and stderr. stdin is empty"), "{d}");
     }
 
     fn output(stdout: &[u8], stdout_truncated: bool) -> RunOutput {

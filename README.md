@@ -43,7 +43,7 @@ Use `127.0.0.1`, not `localhost`: in the browser the two are different origins.
 ## Running it
 
 ```
-rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] "task"
+rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] "task"
 ```
 
 | Flag | Limit | Default |
@@ -51,6 +51,7 @@ rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] "task"
 | `--max-steps N` | model calls per run | 30 |
 | `--max-tokens N` | tokens per run (the API's `usage.total_tokens`) | 200 000 |
 | `--max-seconds N` | wall-clock time, not counting time spent at a y/N prompt | 600 |
+| `--yes=KINDS` | do these without asking (see below): `write`, `shell`, `all`, comma-separated | ask |
 | `--stats` | print steps, tokens, time, history size and peak memory at the end | off |
 
 The answer goes to stdout and nothing else does. stderr gets one line per tool call
@@ -96,6 +97,29 @@ than once, nothing changes and the model is told how many times it occurs, so it
 more of the surrounding text. It edits only UTF-8 text files of at most 512 KiB, follows the
 same working-directory rule as `write_file`, writes the same atomic way, and counts the
 whole new file against the run's 4 MiB.
+
+### Running without prompts: `--yes`
+
+`--yes=write` lets `write_file` and `edit_file` change files without asking,
+`--yes=shell` runs commands without asking, and `--yes=all` (or `--yes=write,shell`) both;
+`--yes shell` works too. It holds for this one run; there is no environment variable for
+it, so it cannot be left on by accident. What is not granted is still asked about, or,
+when stdin is not a terminal, refused, and the notice then names only that: `rig: stdin
+is not a terminal, so shell commands are refused without asking (see --yes)`.
+
+Know what you give away:
+
+- `--yes=write` lets the model change **any file under the working directory**, with no
+  preview and no question (stderr still names each file). That includes files that run later: build scripts (`build.rs`,
+  `Makefile`, `package.json` scripts), `.envrc` (direnv runs it on `cd`), shell
+  scripts, CI configuration. The next build runs what the model wrote. Only `.git` is kept
+  out of reach.
+- `--yes=shell` runs **any command, anywhere**: the working-directory rule applies to the
+  file tools only, and there is no list of allowed commands. A command can read, change
+  or delete anything your user can, and reach the network.
+
+The limits still hold with `--yes`: the step, token and time limits, 512 KiB per file and
+4 MiB written per run, the 30 s command timeout.
 
 ### On macOS
 

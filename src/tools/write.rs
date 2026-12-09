@@ -103,6 +103,7 @@ pub struct WriteFile<'a> {
     budget: &'a WriteBudget,
     confirm: &'a mut dyn Confirm,
     max_file: usize,
+    granted: bool,
     paused: Duration,
 }
 
@@ -118,8 +119,16 @@ impl<'a> WriteFile<'a> {
             budget,
             confirm,
             max_file,
+            granted: false,
             paused: Duration::ZERO,
         }
+    }
+
+    /// Whether `--yes=write` lets changes through without asking; the description then
+    /// does not promise that the user confirms them.
+    pub fn granted(mut self, granted: bool) -> WriteFile<'a> {
+        self.granted = granted;
+        self
     }
 }
 
@@ -133,7 +142,7 @@ impl Tool for WriteFile<'_> {
             "Write a whole file: create it, or replace it if it exists. Missing parent \
              directories are created. At most {} per file. {}",
             size(self.max_file as u64),
-            where_rule(self.root),
+            where_rule(self.root, self.granted),
         );
         ToolSchema::function(
             "write_file",
@@ -209,6 +218,7 @@ pub struct EditFile<'a> {
     budget: &'a WriteBudget,
     confirm: &'a mut dyn Confirm,
     max_file: usize,
+    granted: bool,
     paused: Duration,
 }
 
@@ -224,8 +234,16 @@ impl<'a> EditFile<'a> {
             budget,
             confirm,
             max_file,
+            granted: false,
             paused: Duration::ZERO,
         }
+    }
+
+    /// Whether `--yes=write` lets changes through without asking; the description then
+    /// does not promise that the user confirms them.
+    pub fn granted(mut self, granted: bool) -> EditFile<'a> {
+        self.granted = granted;
+        self
     }
 
     /// The file's text, read with a cap: refused from its metadata when it is over
@@ -275,7 +293,7 @@ impl Tool for EditFile<'_> {
              include enough surrounding lines to make it unique. Read the file first. Files \
              of at most {}. {}",
             size(self.max_file as u64),
-            where_rule(self.root),
+            where_rule(self.root, self.granted),
         );
         ToolSchema::function(
             "edit_file",
@@ -393,14 +411,17 @@ fn ask(confirm: &mut dyn Confirm, paused: &mut Duration, request: &Request) -> R
     }
 }
 
-/// The sentence the file tools' descriptions share: where they write, and that the user
-/// is asked.
-fn where_rule(root: &Root) -> String {
-    format!(
-        "Paths are relative to {}; rig only writes under it, and never under .git. The user \
-         confirms each change first and may refuse.",
+/// The sentences the file tools' descriptions share: where they write, and, unless
+/// writes are granted, that the user is asked.
+fn where_rule(root: &Root, granted: bool) -> String {
+    let mut rule = format!(
+        "Paths are relative to {}; rig only writes under it, and never under .git.",
         root.display().display()
-    )
+    );
+    if !granted {
+        rule.push_str(" The user confirms each change first and may refuse.");
+    }
+    rule
 }
 
 /// `4 MiB`, `512 KiB`, or `1000 bytes`: the largest unit that divides `n` exactly.
@@ -919,6 +940,25 @@ mod tests {
             fs::read_to_string(root.display().join("f")).unwrap(),
             "hello"
         );
+    }
+
+    #[test]
+    fn granted_file_tools_do_not_promise_a_prompt() {
+        let (_tmp, root) = setup("granted-schema");
+        let budget = WriteBudget::new(1024);
+        let description = |tool: &dyn Tool| {
+            let v = serde_json::to_value(tool.schema()).unwrap();
+            v["function"]["description"].as_str().unwrap().to_owned()
+        };
+        let (mut c1, mut c2) = (confirm(&[]), confirm(&[]));
+        let w = WriteFile::new(&root, &budget, &mut c1, MAX_FILE);
+        let e = EditFile::new(&root, &budget, &mut c2, MAX_FILE);
+        assert!(description(&w).ends_with("The user confirms each change first and may refuse."));
+        assert!(description(&e).ends_with("The user confirms each change first and may refuse."));
+        let (w, e) = (w.granted(true), e.granted(true));
+        for d in [description(&w), description(&e)] {
+            assert!(d.ends_with("never under .git."), "{d}");
+        }
     }
 
     #[test]

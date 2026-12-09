@@ -12,7 +12,8 @@ mod shell;
 mod write;
 
 pub use confirm::{
-    CANNOT_ASK, CANNOT_ASK_WRITE, Confirm, DECLINED, DECLINED_WRITE, Decision, Request,
+    CANNOT_ASK, CANNOT_ASK_WRITE, Confirm, DECLINED, DECLINED_WRITE, Decision, Grants, Policy,
+    Request,
 };
 pub use files::{ListDir, ReadFile};
 pub use paths::{MAX_LINKS, Root, Target};

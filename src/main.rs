@@ -14,17 +14,22 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::platform::{Host, RunLimits, peak_memory};
 use rig::tools::{
-    Confirm, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget, WriteFile,
+    Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, WriteBudget,
+    WriteFile,
 };
 
 const USAGE: &str =
-    "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--stats] \"task\"
+    "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] \"task\"
 
-Runs one task with a model reached through valet and prints the answer.
+Runs one task with a model reached through valet and prints the answer. Shell commands
+and file changes are asked about on the terminal first.
 
   --max-steps N     model calls per run (default 30)
   --max-tokens N    tokens per run (default 200000)
   --max-seconds N   wall-clock seconds per run, not counting y/n prompts (default 600)
+  --yes=KINDS       do these without asking: write (write_file, edit_file), shell, or
+                    all; comma-separated. write lets the model change any file under the
+                    working directory; shell runs any command, anywhere.
   --stats           print steps, tokens, time, history size and peak memory at the end
 
 Environment: RIG_API_KEY (the valet token, required), RIG_BASE_URL
@@ -84,8 +89,13 @@ fn run() -> u8 {
         }
     };
 
-    // One terminal, asked by every tool that acts.
-    let confirm = RefCell::new(TerminalConfirm::new(io::stdin().is_terminal()));
+    // One terminal, asked by every tool that acts, except about what --yes granted.
+    let grants = cli.grants;
+    let mut terminal = TerminalConfirm::new(io::stdin().is_terminal(), grants);
+    let confirm = RefCell::new(Policy {
+        grants,
+        inner: &mut terminal,
+    });
     let (mut ask_write, mut ask_edit, mut ask_shell) = (&confirm, &confirm, &confirm);
     let limits = cli.limits;
     let budget = WriteBudget::new(limits.max_written);
@@ -93,23 +103,18 @@ fn run() -> u8 {
         let mut agent = Agent {
             client: ModelClient::new(&Host, &config, &limits),
             tools: Registry::with_file_tools(limits.tool_output)
-                .with(WriteFile::new(
-                    &root,
-                    &budget,
-                    &mut ask_write,
-                    limits.max_file,
-                ))
-                .with(EditFile::new(
-                    &root,
-                    &budget,
-                    &mut ask_edit,
-                    limits.max_file,
-                ))
-                .with(ShellTool::new(
-                    &Host,
-                    &mut ask_shell,
-                    RunLimits::from_limits(&limits),
-                )),
+                .with(
+                    WriteFile::new(&root, &budget, &mut ask_write, limits.max_file)
+                        .granted(grants.write),
+                )
+                .with(
+                    EditFile::new(&root, &budget, &mut ask_edit, limits.max_file)
+                        .granted(grants.write),
+                )
+                .with(
+                    ShellTool::new(&Host, &mut ask_shell, RunLimits::from_limits(&limits))
+                        .granted(grants.shell),
+                ),
             limits: limits.clone(),
         };
         agent.run(&cli.task, &mut print_event)
@@ -149,6 +154,7 @@ fn usage_error(message: &str) -> u8 {
 #[derive(Debug, Clone, PartialEq)]
 struct Cli {
     limits: Limits,
+    grants: Grants,
     stats: bool,
     task: String,
 }
@@ -164,6 +170,7 @@ enum Parsed {
 fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<Parsed, String> {
     let mut cli = Cli {
         limits,
+        grants: Grants::default(),
         stats: false,
         task: String::new(),
     };
@@ -204,6 +211,13 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
             }
             "--max-tokens" => cli.limits.max_tokens = value()?,
             "--max-seconds" => cli.limits.max_time = Duration::from_secs(value()?),
+            "--yes" => {
+                let kinds = inline
+                    .clone()
+                    .or_else(|| args.next())
+                    .ok_or("--yes needs write, shell or all")?;
+                cli.grants = cli.grants.and(Grants::parse(&kinds)?);
+            }
             _ => return Err(format!("unknown option `{arg}`")),
         }
     }
@@ -297,29 +311,40 @@ fn stats_line(stats: &Stats, peak: Option<u64>) -> String {
 
 /// Asks on the terminal before each shell command and file change (D16, D21). When stdin
 /// is not a terminal, nothing is asked and every request gets `CannotAsk`; that is said
-/// once on stderr.
+/// once on stderr, naming what `grants` leaves to be refused. Granted requests never get
+/// here (`Policy`), so with everything granted the notice never appears.
 struct TerminalConfirm {
     interactive: bool,
+    grants: Grants,
     told: bool,
 }
 
 impl TerminalConfirm {
-    fn new(interactive: bool) -> TerminalConfirm {
+    fn new(interactive: bool, grants: Grants) -> TerminalConfirm {
         TerminalConfirm {
             interactive,
+            grants,
             told: false,
         }
     }
+}
+
+/// The notice when stdin is not a terminal: what is refused without asking.
+fn not_a_terminal(grants: Grants) -> String {
+    let refused = match (grants.shell, grants.write) {
+        (false, false) => "shell commands and file changes are",
+        (false, true) => "shell commands are",
+        (true, false) => "file changes are",
+        (true, true) => "nothing is",
+    };
+    format!("rig: stdin is not a terminal, so {refused} refused without asking (see --yes)")
 }
 
 impl Confirm for TerminalConfirm {
     fn confirm(&mut self, request: &Request) -> Decision {
         if !self.interactive {
             if !self.told {
-                eprintln!(
-                    "rig: stdin is not a terminal, so shell commands and file changes are \
-                     refused without asking (see --yes)"
-                );
+                eprintln!("{}", not_a_terminal(self.grants));
                 self.told = true;
             }
             return Decision::CannotAsk;
@@ -495,6 +520,60 @@ mod tests {
         let e = parse(&["--max-step", "3", "task"]).unwrap_err();
         assert!(e.contains("unknown option `--max-step`"), "{e}");
         assert!(parse(&["--stats=yes", "task"]).is_err());
+    }
+
+    #[test]
+    fn yes_takes_its_kinds_inline_or_as_the_next_argument() {
+        let g = |write, shell| Grants { write, shell };
+        assert_eq!(cli(&["task"]).grants, Grants::default());
+        assert_eq!(cli(&["--yes=write", "task"]).grants, g(true, false));
+        assert_eq!(cli(&["--yes", "shell", "task"]).grants, g(false, true));
+        assert_eq!(cli(&["--yes=write,shell", "task"]).grants, g(true, true));
+        assert_eq!(cli(&["task", "--yes=all"]).grants, g(true, true));
+        // Given twice, the grants add up.
+        assert_eq!(
+            cli(&["--yes=write", "--yes=shell", "task"]).grants,
+            g(true, true)
+        );
+        // The flag changes nothing else.
+        let c = cli(&["--yes=all", "task"]);
+        assert_eq!(
+            (c.limits, c.stats, c.task.as_str()),
+            (Limits::default(), false, "task")
+        );
+    }
+
+    #[test]
+    fn yes_errors_name_the_value() {
+        assert_eq!(
+            parse(&["--yes=read", "task"]).unwrap_err(),
+            "--yes: unknown kind `read`; use write, shell or all"
+        );
+        assert_eq!(
+            parse(&["--yes=", "task"]).unwrap_err(),
+            "--yes needs write, shell or all, not ``"
+        );
+        assert_eq!(
+            parse(&["--yes"]).unwrap_err(),
+            "--yes needs write, shell or all"
+        );
+        // A bare --yes takes the next argument as its kinds, even the task.
+        assert_eq!(
+            parse(&["--yes", "list the files"]).unwrap_err(),
+            "--yes: unknown kind `list the files`; use write, shell or all"
+        );
+    }
+
+    #[test]
+    fn the_notice_names_only_what_is_still_refused() {
+        let g = |write, shell| Grants { write, shell };
+        assert_eq!(
+            not_a_terminal(g(false, false)),
+            "rig: stdin is not a terminal, so shell commands and file changes are refused \
+             without asking (see --yes)"
+        );
+        assert!(not_a_terminal(g(true, false)).contains("so shell commands are refused"));
+        assert!(not_a_terminal(g(false, true)).contains("so file changes are refused"));
     }
 
     #[test]

@@ -4,11 +4,13 @@
 
 mod common;
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::{FakeModel, answer, tool_call, valet_error};
-use rig::tools::CANNOT_ASK;
-use serde_json::json;
+use rig::tools::{CANNOT_ASK, CANNOT_ASK_WRITE};
+use serde_json::{Value, json};
 
 const KEY: &str = "valet-cli-test-token-5f3a";
 
@@ -26,6 +28,45 @@ fn rig(base_url: &str, args: &[&str]) -> Run {
         .env("RIG_BASE_URL", base_url)
         .env("RIG_API_KEY", KEY);
     finish(cmd)
+}
+
+/// `rig` with `dir` as its working directory.
+fn rig_in(dir: &Path, base_url: &str, args: &[&str]) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rig"));
+    cmd.args(args)
+        .current_dir(dir)
+        .env_remove("RIG_MODEL")
+        .env("RIG_BASE_URL", base_url)
+        .env("RIG_API_KEY", KEY);
+    finish(cmd)
+}
+
+/// A fresh directory under the system temp dir, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let dir = std::env::temp_dir().join(format!("rig-cli-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The content of the last message in each request after the first: the tool results.
+fn tool_results(model: &FakeModel) -> Vec<Value> {
+    model
+        .requests()
+        .iter()
+        .skip(1)
+        .map(|r| r["messages"].as_array().unwrap().last().unwrap()["content"].clone())
+        .collect()
 }
 
 fn finish(mut cmd: Command) -> Run {
@@ -189,4 +230,105 @@ fn a_retry_is_reported_on_stderr() {
         "{}",
         r.stderr
     );
+}
+
+/// A write, a shell command, an answer.
+fn write_then_shell() -> FakeModel {
+    FakeModel::start(vec![
+        tool_call(
+            "write_file",
+            json!({"path": "out.txt", "content": "hello\n"}),
+        ),
+        tool_call("shell", json!({"command": "echo hi > shell.txt"})),
+        answer("done"),
+    ])
+}
+
+#[test]
+fn yes_write_writes_without_a_prompt_and_still_refuses_the_shell() {
+    let tmp = TempDir::new("yes-write");
+    let model = write_then_shell();
+    let r = rig_in(&tmp.0, &model.base_url(), &["--yes=write", "write and run"]);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stdout, "done\n");
+    assert!(!r.stderr.contains("[y/N]"), "{}", r.stderr);
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("out.txt")).unwrap(),
+        "hello\n"
+    );
+    assert!(!tmp.0.join("shell.txt").exists());
+    assert_eq!(
+        tool_results(&model),
+        [
+            json!("wrote 6 bytes to out.txt (new file)"),
+            json!(CANNOT_ASK)
+        ]
+    );
+    // The notice names only what is still refused, once.
+    assert_eq!(
+        r.stderr
+            .matches("rig: stdin is not a terminal, so shell commands are refused without asking (see --yes)")
+            .count(),
+        1,
+        "{}",
+        r.stderr
+    );
+    // The model is not told the user confirms writes, and is told so about commands.
+    let tools = model.requests()[0]["tools"].as_array().unwrap().clone();
+    let description = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["function"]["name"] == name)
+            .unwrap()["function"]["description"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(!description("write_file").contains("confirms"));
+    assert!(!description("edit_file").contains("confirms"));
+    assert!(description("shell").contains("The user confirms each command"));
+}
+
+#[test]
+fn without_yes_the_write_cannot_be_asked_about() {
+    let tmp = TempDir::new("no-yes");
+    let model = write_then_shell();
+    let r = rig_in(&tmp.0, &model.base_url(), &["write and run"]);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert!(!tmp.0.join("out.txt").exists());
+    assert!(!tmp.0.join("shell.txt").exists());
+    assert_eq!(
+        tool_results(&model),
+        [json!(CANNOT_ASK_WRITE), json!(CANNOT_ASK)]
+    );
+    assert_eq!(
+        r.stderr
+            .matches("so shell commands and file changes are refused without asking")
+            .count(),
+        1,
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn yes_all_runs_everything_and_says_nothing_about_the_terminal() {
+    let tmp = TempDir::new("yes-all");
+    let model = write_then_shell();
+    let r = rig_in(
+        &tmp.0,
+        &model.base_url(),
+        &["--yes", "all", "write and run"],
+    );
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert!(
+        !r.stderr.contains("stdin is not a terminal"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.0.join("out.txt")).unwrap(),
+        "hello\n"
+    );
+    assert_eq!(fs::read_to_string(tmp.0.join("shell.txt")).unwrap(), "hi\n");
 }
