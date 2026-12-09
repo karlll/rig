@@ -3,8 +3,9 @@ id: "6a0a47b7-0700-4f11-8edc-9429cf76cf73"
 number: 18
 title: "M1: waos size check"
 createdAt: "2026-12-08T20:30:32.170963Z"
-updatedAt: "2026-12-08T20:30:43.642075Z"
-assignees: []
+updatedAt: "2026-12-09T19:34:59.305726Z"
+assignees:
+- "Claude Code"
 categories:
 - "m1"
 - "platform"

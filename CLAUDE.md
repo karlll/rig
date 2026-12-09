@@ -91,11 +91,12 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo waos                      # the waos build: target/wasm32-wasip1-threads/release/rig.wasm
 scripts/check-waos-imports.sh   # the waos binary's imports (docs/waos.md § 5)
+scripts/check-waos-size.sh      # rig.wasm at most 512 KiB (D24)
 cargo waos-clippy               # clippy for the waos target: native clippy never sees waos_impl.rs
 ```
 
 The import check allows only `env.memory` (shared), `wasi_snapshot_preview1`, `waos_v0` and
-`wasi`.
+`wasi`. The size check fails over 524 288 bytes.
 
 Opt-in, against real valet (costs a few tokens; needs valet running and `RIG_API_KEY`):
 `cargo test -- --ignored real_model`.

@@ -20,6 +20,7 @@ rig pins its toolchain in `rust-toolchain.toml` (rustup installs it, with the wa
 cargo build --release          # macOS: target/release/rig
 cargo waos                     # waos:  target/wasm32-wasip1-threads/release/rig.wasm
 scripts/check-waos-imports.sh  # the waos binary imports only what waos provides
+scripts/check-waos-size.sh     # and is at most 512 KiB
 ```
 
 The waos build needs SSH access to the waos repository (a git dependency). `cargo test`

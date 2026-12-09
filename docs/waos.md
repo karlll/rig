@@ -210,6 +210,17 @@ wasm-tools print target/wasm32-wasip1-threads/release/myapp.wasm | grep '(import
 - **Expected:** `env.memory` marked `shared`, and only the modules `wasi_snapshot_preview1`, `waos_v0` and (with threads) `wasi`.
 - **Anything else** means a dependency pulled in something waos will refuse.
 
+In rig, both checks are scripts and part of the standard gates:
+
+```sh
+scripts/check-waos-imports.sh   # the check above
+scripts/check-waos-size.sh      # rig.wasm at most 512 KiB (524 288 bytes, D24)
+```
+
+Each takes the module as an optional argument (default
+`target/wasm32-wasip1-threads/release/rig.wasm`) and exits 1 when the check fails, 2 when
+the file is missing. The size check prints the size and what is left of the budget.
+
 **Don't use wasmtime to run the waos build.** It refuses `waos_v0` imports. Native on macOS plus the real program in waos is the pair to test.
 
 ## 6. Running it in waos
@@ -231,5 +242,5 @@ wasm-tools print target/wasm32-wasip1-threads/release/myapp.wasm | grep '(import
 - [ ] Native-only crates are under `cfg(not(target_os = "wasi"))`, and `waos` under `cfg(target_os = "wasi")`.
 - [ ] Everything outside WASI preview 1 goes through the platform trait.
 - [ ] The waos build calls `waos::link_startup()`.
-- [ ] `cargo test` and `cargo waos` both pass, and the import check shows only the allowed modules.
+- [ ] `cargo test` and `cargo waos` both pass, the import check shows only the allowed modules, and the size check passes.
 - [ ] Network calls tolerate CORS: the server allows the page's origin, or the request sends the header it needs.
