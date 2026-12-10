@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::confirm::{CANNOT_ASK_WRITE, Confirm, DECLINED_WRITE, Decision, Request};
@@ -55,12 +56,17 @@ impl WriteBudget {
     }
 }
 
-/// Write `bytes` to `target` atomically: create the missing parent directories, write a
+/// Write `bytes` to `target` atomically, as `write_atomic_path` does.
+pub fn write_atomic(target: &Target, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_path(&target.real, bytes)
+}
+
+/// Write `bytes` to `path` atomically: create the missing parent directories, write a
 /// temporary file `.<name>.rig-<k>` beside it (`create_new`; k < 16 attempts), copy the
 /// old file's permissions onto it (an error there is ignored), sync, rename over the
-/// target. On any error the temporary file is removed.
-pub fn write_atomic(target: &Target, bytes: &[u8]) -> io::Result<()> {
-    let (Some(parent), Some(name)) = (target.real.parent(), target.real.file_name()) else {
+/// path. On any error the temporary file is removed.
+pub fn write_atomic_path(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a file path",
@@ -79,12 +85,12 @@ pub fn write_atomic(target: &Target, bytes: &[u8]) -> io::Result<()> {
         };
         let written = (|| {
             file.write_all(bytes)?;
-            if let Ok(old) = fs::metadata(&target.real) {
+            if let Ok(old) = fs::metadata(path) {
                 let _ = fs::set_permissions(&temp, old.permissions());
             }
             file.sync_all()?;
             drop(file);
-            fs::rename(&temp, &target.real)
+            fs::rename(&temp, path)
         })();
         if written.is_err() {
             let _ = fs::remove_file(&temp);

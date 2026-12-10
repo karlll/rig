@@ -35,6 +35,12 @@ impl History {
         History::default()
     }
 
+    /// A history of `messages`, as loaded from a session; their size is counted afresh.
+    pub fn from_messages(messages: Vec<Message>) -> History {
+        let bytes = messages.iter().map(json_len).sum();
+        History { messages, bytes }
+    }
+
     /// Append `message` and add its serialized size.
     pub fn push(&mut self, message: Message) {
         self.bytes += json_len(&message);
@@ -145,6 +151,26 @@ mod tests {
             assert_eq!(h.bytes(), expected);
         }
         assert_eq!(h.messages(), &msgs);
+    }
+
+    #[test]
+    fn from_messages_counts_the_bytes_afresh() {
+        let msgs = vec![
+            Message::System {
+                content: "you are rig".into(),
+            },
+            Message::User {
+                content: "héllo".into(),
+            },
+        ];
+        let mut pushed = History::new();
+        for m in msgs.clone() {
+            pushed.push(m);
+        }
+        let h = History::from_messages(msgs.clone());
+        assert_eq!(h.messages(), &msgs[..]);
+        assert_eq!(h.bytes(), pushed.bytes());
+        assert_eq!(History::from_messages(Vec::new()).bytes(), 0);
     }
 
     fn tool(id: &str, len: usize) -> Message {

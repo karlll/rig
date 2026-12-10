@@ -3,8 +3,9 @@ id: "e1a01b36-19c1-4eec-bfd9-d9eb2a70672e"
 number: 23
 title: "M2: session files: name, directory, load and save"
 createdAt: "2026-12-10T20:00:21.370402Z"
-updatedAt: "2026-12-10T20:00:21.370402Z"
-assignees: []
+updatedAt: "2026-12-10T20:10:06.782723Z"
+assignees:
+- "Claude Code"
 categories:
 - "m2"
 - "memory"
@@ -38,10 +39,18 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Tests: valid and invalid names (`""`, `.x`, `a/b`, `..`, 65 bytes, non-ASCII);
+- [x] Tests: valid and invalid names (`""`, `.x`, `a/b`, `..`, 65 bytes, non-ASCII);
       `session_dir` with `HOME` set, unset and empty; save then load gives the same
       messages and `created`; load of a missing file is `Ok(None)`; a file over
       `max + LOAD_SLACK` is refused before it is read; bad JSON, version 2, no messages and
       a first message that is not System are each refused with their own error; save
       creates the directory and leaves no temporary file.
-- [ ] Standard gates, including `cargo waos` and `cargo waos-clippy`.
+- [x] Standard gates, including `cargo waos` and `cargo waos-clippy`.
+
+## Implementation notes
+
+- `src/session.rs`: `SessionName::parse`, `session_dir`, `SessionFile`, `Session::{new, load, save}`, `SessionError`, `FORMAT_VERSION`, `LOAD_SLACK`, `MAX_NAME`. Saving serializes a borrowing struct, so the history is not copied.
+- Deviation from the plan's signature (logged in `docs/plans/m2.md`): `load(&mut self, …)` sets `created` from the file.
+- Load reads a `{version}` probe first, then the full file; each refusal has its own `SessionError` variant.
+- `History::from_messages` in `src/history.rs`; `write_atomic_path` in `src/tools/write.rs`, re-exported from `tools`, with `write_atomic` now a wrapper.
+- Tests: 8 in `session::tests`, plus `history::tests::from_messages_counts_the_bytes_afresh`. All gates pass; `rig.wasm` 447 658 bytes.
