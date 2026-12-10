@@ -261,6 +261,11 @@ fn print_event(event: Event) {
             "rig: model call failed ({reason}); trying again in {} (attempt {attempt})",
             seconds(wait)
         ),
+        Event::Trimmed {
+            results,
+            before,
+            after,
+        } => eprintln!("{}", trimmed_line(results, before, after)),
     }
 }
 
@@ -301,12 +306,19 @@ fn stats_line(stats: &Stats, peak: Option<u64>) -> String {
         |b| format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0)),
     );
     format!(
-        "stats: {} steps, {} tokens, {:.1} s, {} history bytes, peak memory {peak}",
+        "stats: {} steps, {} tokens, {:.1} s, {} history bytes, {} trimmed, peak memory {peak}",
         stats.steps,
         stats.tokens,
         stats.elapsed.as_secs_f64(),
         stats.history_bytes,
+        stats.trimmed,
     )
+}
+
+/// `rig: trimmed 3 old tool results (268 114 → 251 002 history bytes)`.
+fn trimmed_line(results: u32, before: usize, after: usize) -> String {
+    let what = if results == 1 { "result" } else { "results" };
+    format!("rig: trimmed {results} old tool {what} ({before} → {after} history bytes)")
 }
 
 /// Asks on the terminal before each shell command and file change (D16, D21). When stdin
@@ -664,10 +676,19 @@ mod tests {
             tokens: 300,
             elapsed: Duration::from_millis(1500),
             history_bytes: 2048,
+            trimmed: 4,
         };
         assert_eq!(
             stats_line(&stats, Some(3 * 1024 * 1024)),
-            "stats: 3 steps, 300 tokens, 1.5 s, 2048 history bytes, peak memory 3.0 MiB"
+            "stats: 3 steps, 300 tokens, 1.5 s, 2048 history bytes, 4 trimmed, peak memory 3.0 MiB"
+        );
+        assert_eq!(
+            trimmed_line(1, 300_000, 250_000),
+            "rig: trimmed 1 old tool result (300000 → 250000 history bytes)"
+        );
+        assert_eq!(
+            trimmed_line(3, 300_000, 250_000),
+            "rig: trimmed 3 old tool results (300000 → 250000 history bytes)"
         );
         assert!(stats_line(&stats, None).ends_with("peak memory unknown"));
     }

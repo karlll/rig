@@ -3,8 +3,9 @@ id: "832f5185-d33d-4cb3-ba60-e897f86fdb16"
 number: 21
 title: "M2: trim old tool results to keep the history near its target"
 createdAt: "2026-12-10T20:00:21.184507Z"
-updatedAt: "2026-12-10T20:00:21.184507Z"
-assignees: []
+updatedAt: "2026-12-10T20:02:42.058587Z"
+assignees:
+- "Claude Code"
 categories:
 - "m2"
 - "memory"
@@ -38,11 +39,22 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Unit tests in `src/history.rs`: trims oldest first and stops at the target; never
+- [x] Unit tests in `src/history.rs`: trims oldest first and stops at the target; never
       trims the last `keep` tool results, system, user or assistant messages; never trims
       a stub again; `bytes()` equals the recounted sum after trimming; returns `None` when
       nothing can be trimmed.
-- [ ] `tests/scenarios.rs`: a scripted run whose tool results pass the target sends a
+- [x] `tests/scenarios.rs`: a scripted run whose tool results pass the target sends a
       later request in which the oldest result is the stub and the newest are whole.
-- [ ] A test that `history_target < max_history` for the defaults.
-- [ ] Standard gates (`CLAUDE.md`, Commands).
+- [x] A test that `history_target < max_history` for the defaults.
+- [x] Standard gates (`CLAUDE.md`, Commands).
+## Implementation notes
+
+- `History::trim` (`src/history.rs`) walks the messages once, oldest first; it skips results
+  already stubbed (`TRIMMED_PREFIX`) and results no longer than their stub, which would not
+  shrink. Bytes are adjusted per message with `json_len`; the tests compare with a recount.
+- `Agent::run` trims at the top of each loop turn, before `Budget::check`;
+  `Event::Trimmed` and `Stats::trimmed` report it, `main.rs` prints
+  `rig: trimmed N old tool results (before → after history bytes)` and `N trimmed` in the stats line.
+- Tests: four in `history::tests`, `the_default_trim_target_is_under_the_history_limit` in
+  `config.rs`, `old_tool_results_are_trimmed_and_the_run_answers` in `tests/scenarios.rs`.
+- Docs: README (`--stats`, `history limit reached`), architecture.md §§ 2, 3.2, 5.

@@ -14,7 +14,8 @@ use crate::tools::Registry;
 pub const SYSTEM_PROMPT: &str = "You are rig, a small agent that completes a task for the \
 user by calling tools. You can read files (read_file), list directories (list_dir) and run \
 shell commands (shell); the user confirms each shell command and may refuse it. Tool \
-results are cut when long, which the result says. Work in small steps, and do not repeat \
+results are cut when long, which the result says. Old tool results may be trimmed to \
+save space; the result then says so, and you can call the tool again. Work in small steps, and do not repeat \
 a call that has already given its result. When the task is done, reply with the final \
 answer as plain text and no tool call.";
 
@@ -40,6 +41,8 @@ pub struct Stats {
     pub elapsed: Duration,
     /// The history's serialized size at the end.
     pub history_bytes: usize,
+    /// Tool results trimmed to keep the history near its target (D25).
+    pub trimmed: u32,
 }
 
 /// Something worth telling the person running rig, as it happens.
@@ -65,6 +68,13 @@ pub enum Event<'a> {
         attempt: u32,
         wait: Duration,
         reason: &'a str,
+    },
+    /// Before a model call, `results` old tool results were trimmed, taking the history
+    /// from `before` to `after` bytes (D25).
+    Trimmed {
+        results: u32,
+        before: usize,
+        after: usize,
     },
 }
 
@@ -140,7 +150,20 @@ impl Agent<'_> {
             content: task.to_owned(),
         });
 
+        let mut trimmed = 0;
         let outcome = loop {
+            // 1. Old tool results trimmed when the history is over its target (D25).
+            if history.bytes() > self.limits.history_target
+                && let Some(t) = history.trim(self.limits.history_target, self.limits.keep_results)
+            {
+                trimmed += t.results;
+                on_event(Event::Trimmed {
+                    results: t.results,
+                    before: t.before,
+                    after: t.after,
+                });
+            }
+
             // 2. The hard limits, before every model call.
             let now = Instant::now();
             if let Err(stop) = budget.check(&history, now) {
@@ -214,6 +237,7 @@ impl Agent<'_> {
             tokens: budget.tokens(),
             elapsed: budget.elapsed(Instant::now()),
             history_bytes: history.bytes(),
+            trimmed,
         };
         (outcome, stats)
     }

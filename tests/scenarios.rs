@@ -14,6 +14,7 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::guards::NUDGE;
+use rig::history::TRIMMED_PREFIX;
 use rig::platform::{Host, RunLimits};
 use rig::tools::{
     Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget,
@@ -98,6 +99,7 @@ fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run 
                 Event::ToolCall { step, name, .. } => format!("call {step} {name}"),
                 Event::ToolResult { step, name, .. } => format!("result {step} {name}"),
                 Event::Retry { attempt, .. } => format!("retry {attempt}"),
+                Event::Trimmed { results, .. } => format!("trimmed {results}"),
             })
         })
     };
@@ -317,6 +319,59 @@ fn a_large_tool_result_overfills_the_history() {
         o => panic!("{o:?}"),
     }
     assert_eq!(r.requests.len(), 1);
+}
+
+#[test]
+fn old_tool_results_are_trimmed_and_the_run_answers() {
+    let dir = TempDir::new("trim");
+    let mut script = Vec::new();
+    for i in 0..6 {
+        fs::write(dir.path(&format!("f{i}")), format!("{i}").repeat(3000)).unwrap();
+        script.push(tool_call(
+            "read_file",
+            json!({"path": dir.path(&format!("f{i}"))}),
+        ));
+    }
+    script.push(answer("done"));
+    let limits = Limits {
+        history_target: 8 * 1024,
+        keep_results: 2,
+        ..Limits::default()
+    };
+    let r = run(script, limits);
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert_eq!(r.requests.len(), 7);
+    assert!(r.stats.trimmed > 0, "{:?}", r.stats);
+    assert!(
+        r.events.iter().any(|e| e.starts_with("trimmed ")),
+        "{:?}",
+        r.events
+    );
+
+    // The last request: system, task, then six (assistant, tool) pairs.
+    let last = messages(&r, 6);
+    let results: Vec<&str> = last
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(results.len(), 6, "every call still has its result");
+    assert!(results[0].starts_with(TRIMMED_PREFIX), "{}", results[0]);
+    assert!(results[0].contains("3000 bytes"), "{}", results[0]);
+    for (i, r) in results.iter().enumerate().skip(4) {
+        assert!(
+            r.contains(&format!("{i}").repeat(3000)),
+            "result {i} kept whole"
+        );
+    }
+    let size: usize = last
+        .iter()
+        .map(|m| serde_json::to_vec(m).unwrap().len())
+        .sum();
+    assert!(
+        size <= 8 * 1024 + 4 * 1024,
+        "{size}: at most the target plus one step"
+    );
 }
 
 #[test]

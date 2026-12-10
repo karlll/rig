@@ -57,7 +57,7 @@ rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] "
 | `--max-tokens N` | tokens per run (the API's `usage.total_tokens`) | 200 000 |
 | `--max-seconds N` | wall-clock time, not counting time spent at a y/N prompt | 600 |
 | `--yes=KINDS` | do these without asking (see below): `write`, `shell`, `all`, comma-separated | ask |
-| `--stats` | print steps, tokens, time, history size and peak memory at the end | off |
+| `--stats` | print steps, tokens, time, history size, trimmed tool results and peak memory at the end | off |
 
 The answer goes to stdout and nothing else does. stderr gets one line per tool call
 (`rig: [2] read_file: Cargo.toml`), retries, the stop reason, and the `--stats` line.
@@ -171,7 +171,7 @@ A stop prints `rig: stopped: <reason>` on stderr:
 | `step limit reached` | `--max-steps` model calls made |
 | `token limit reached` | `--max-tokens` used |
 | `time limit reached` | `--max-seconds` passed, also when a model call was still running |
-| `history limit reached` | the conversation grew past 512 KiB |
+| `history limit reached` | the conversation grew past 512 KiB, even after old tool results were trimmed (rig trims them above 256 KiB, keeping the last six whole) |
 | `repetition` | the same tool call gave the same result 3 times within the last 8 calls |
 | `stalled` | 2 replies in a row with neither a tool call nor an answer |
 | `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |

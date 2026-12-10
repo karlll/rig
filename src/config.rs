@@ -76,6 +76,10 @@ pub struct Limits {
     pub max_time: Duration,
     /// Serialized size of the history, in bytes.
     pub max_history: usize,
+    /// Above this serialized size, old tool results are trimmed before a model call (D25).
+    pub history_target: usize,
+    /// The most recent tool results, never trimmed.
+    pub keep_results: usize,
     /// One response body, in bytes.
     pub max_response: usize,
     /// One model call (or the time left, if less).
@@ -107,6 +111,8 @@ impl Default for Limits {
             max_tokens: 200_000,
             max_time: Duration::from_secs(600),
             max_history: 512 * 1024,
+            history_target: 256 * 1024,
+            keep_results: 6,
             max_response: 1024 * 1024,
             call_timeout: Duration::from_secs(120),
             tool_output: 16 * 1024,
@@ -125,6 +131,13 @@ impl Default for Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_trim_target_is_under_the_history_limit() {
+        let l = Limits::default();
+        assert!(l.history_target < l.max_history);
+        assert_eq!(l.history_target, l.max_history / 2);
+    }
 
     #[test]
     fn debug_hides_the_key() {
