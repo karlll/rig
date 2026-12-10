@@ -8,8 +8,8 @@ valet proxy, so it never holds a provider key.
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** M1 in progress — one task per run, five tools (`read_file`, `list_dir`,
-`write_file`, `edit_file`, `shell`), every guard in place. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+**Status:** M1 done — one task per run, five tools (`read_file`, `list_dir`,
+`write_file`, `edit_file`, `shell`), every guard in place, `--yes` for runs without prompts. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Building

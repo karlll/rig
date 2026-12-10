@@ -1,6 +1,6 @@
 # rig: milestone outline
 
-*Last updated: 2026-12-08.*
+*Last updated: 2026-12-10.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still needs.
 Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -52,7 +52,9 @@ reactions (D12), configuration from `RIG_*` variables (D13), one-shot interface 
 tools `read_file`, `list_dir` and `shell` (D15), confirmation before each shell command
 (D16), `<shell> -c` input (D17: `/bin/sh` on macOS, `/bin/hush` in waos), budgets from measurements (D18), default model (D8).
 
-## M1: tools that act *(outline)*
+## M1: tools that act
+
+*Done 2026-12-10: [`plans/m1.md`](plans/m1.md).*
 
 **Goal.** The agent can change files, and runs that should not stop for a prompt can still
 be made safe.
