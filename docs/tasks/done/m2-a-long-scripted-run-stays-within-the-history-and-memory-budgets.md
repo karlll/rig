@@ -3,8 +3,9 @@ id: "104920da-7292-41d2-9544-7ca118a472ef"
 number: 22
 title: "M2: a long scripted run stays within the history and memory budgets"
 createdAt: "2026-12-10T20:00:21.277008Z"
-updatedAt: "2026-12-10T20:00:21.277008Z"
-assignees: []
+updatedAt: "2026-12-10T20:04:35.553664Z"
+assignees:
+- "Claude Code"
 categories:
 - "m2"
 - "memory"
@@ -36,8 +37,16 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] The run exits 0 with the answer; stderr shows `trimmed` events and a stats line with
+- [x] The run exits 0 with the answer; stderr shows `trimmed` events and a stats line with
       history bytes ≤ `max_history` and peak memory ≤ 8 MiB.
-- [ ] The last request the fake model received is ≤ `history_target` + one step's growth.
-- [ ] The test runs in under 10 s natively.
-- [ ] Standard gates.
+- [x] The last request the fake model received is ≤ `history_target` + one step's growth.
+- [x] The test runs in under 10 s natively.
+- [x] Standard gates.
+## Implementation notes
+
+- `a_long_run_stays_within_the_history_and_memory_budgets` in `tests/cli.rs`: 200 files of
+  15.5 KiB (under the 16 KiB `tool_output` cap), one `read_file` each, then an answer; rig run
+  with `--max-steps 201 --stats`. It parses the stats line and prints it (`--nocapture`).
+- Measured: 188 trimmed, 250 664 history bytes, peak 6.9 MiB with the debug binary the test
+  runs (5.4 MiB release), about 2.5 s. The last request is checked against the target plus
+  17 KiB (one assistant message and one whole result).

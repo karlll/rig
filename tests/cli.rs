@@ -332,3 +332,75 @@ fn yes_all_runs_everything_and_says_nothing_about_the_terminal() {
     );
     assert_eq!(fs::read_to_string(tmp.0.join("shell.txt")).unwrap(), "hi\n");
 }
+
+/// The M2 exit criterion (D25, D24): 200 steps of large tool results end in an answer, not
+/// `HistoryLimit`, with the history kept near its target and peak memory within 8 MiB.
+#[test]
+fn a_long_run_stays_within_the_history_and_memory_budgets() {
+    const STEPS: usize = 200;
+    // Under the 16 KiB tool_output cap, so each result is whole.
+    const FILE: usize = 16 * 1024 - 512;
+    const TARGET: usize = 256 * 1024; // Limits::default().history_target
+    const MAX_HISTORY: usize = 512 * 1024;
+
+    let dir = TempDir::new("long");
+    let mut script = Vec::with_capacity(STEPS + 1);
+    for i in 0..STEPS {
+        let name = format!("f{i:03}.txt");
+        // Different files and contents, so the repetition guard never trips.
+        fs::write(dir.0.join(&name), format!("{i:03}").repeat(FILE / 3)).unwrap();
+        script.push(tool_call("read_file", json!({ "path": name })));
+    }
+    script.push(answer("read them all"));
+    let model = FakeModel::start(script);
+
+    let started = std::time::Instant::now();
+    let r = rig_in(
+        &dir.0,
+        &model.base_url(),
+        &["--max-steps", "201", "--stats", "read every file"],
+    );
+    let took = started.elapsed();
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stdout, "read them all\n");
+    assert!(r.stderr.contains("rig: trimmed "), "{}", r.stderr);
+    assert!(took.as_secs() < 10, "took {took:?}");
+
+    // rig: stats: 201 steps, … tokens, … s, N history bytes, M trimmed, peak memory X MiB
+    let stats = r.stderr.lines().last().unwrap_or_default();
+    let number_before = |unit: &str| -> f64 {
+        let end = stats
+            .find(unit)
+            .unwrap_or_else(|| panic!("{unit} in {stats}"));
+        stats[..end]
+            .trim_end()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    eprintln!("{stats}");
+    assert!(stats.starts_with("rig: stats: 201 steps, "), "{stats}");
+    let history = number_before(" history bytes") as usize;
+    let trimmed = number_before(" trimmed") as usize;
+    let peak = number_before(" MiB");
+    assert!(history <= MAX_HISTORY, "{stats}");
+    assert!(trimmed >= STEPS - 6 - 20, "most results trimmed: {stats}");
+    assert!(peak <= 8.0, "peak memory over D24's 8 MiB: {stats}");
+
+    // The last request: at most the target plus one step's growth (an assistant message
+    // and one whole result).
+    let requests = model.requests();
+    assert_eq!(requests.len(), STEPS + 1);
+    let last: usize = requests[STEPS]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| serde_json::to_vec(m).unwrap().len())
+        .sum();
+    assert!(
+        last <= TARGET + 17 * 1024,
+        "last request's messages: {last} bytes"
+    );
+}
