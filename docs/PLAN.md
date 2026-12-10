@@ -67,15 +67,17 @@ and `edit_file` (D19), writes only under the working directory and never under `
 (D20), a prompt with a preview for file changes (D21), `--yes=<tools>` to run without
 prompts (D22, D16), limits on the file tools (D23), and the memory and size budgets (D24).
 
-## M2: memory that lasts *(outline)*
+## M2: memory that lasts
 
 **Goal.** Long runs stay within the memory budget, and a session can be saved and resumed.
 
 **Scope.** Trimming or compacting the history within a byte budget; sessions persisted
 under `/home` in waos (which survives a reload; `/tmp` does not), with a size limit.
 
-**Decisions needed.** Trimming versus summarising; the session file format; where sessions
-live on macOS.
+**Decisions.** Settled on 2026-12-10 and recorded in `architecture.md` § 6: trimming old
+tool results, no summarising (D25); one JSON file per session, rewritten after every step
+(D26); `$HOME/.local/state/rig/sessions` on both targets (D27); `--session NAME`, opt-in
+(D28).
 
 ## M3: planning *(outline)*
 
