@@ -1,6 +1,6 @@
 # rig: milestone outline
 
-*Last updated: 2026-12-10.*
+*Last updated: 2026-12-11.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still needs.
 Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -68,6 +68,8 @@ and `edit_file` (D19), writes only under the working directory and never under `
 prompts (D22, D16), limits on the file tools (D23), and the memory and size budgets (D24).
 
 ## M2: memory that lasts
+
+*Done 2026-12-11: [`plans/m2.md`](plans/m2.md).*
 
 **Goal.** Long runs stay within the memory budget, and a session can be saved and resumed.
 
