@@ -48,11 +48,12 @@ other place is refused with `403 origin_not_allowed` (exit 4).
 ## Running it
 
 ```
-rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] "task"
+rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] "task"
 ```
 
 | Flag | Limit | Default |
 |---|---|---|
+| `--session NAME` | keep the conversation in the session NAME and continue it next time (see below) | none |
 | `--max-steps N` | model calls per run | 30 |
 | `--max-tokens N` | tokens per run (the API's `usage.total_tokens`) | 200 000 |
 | `--max-seconds N` | wall-clock time, not counting time spent at a y/N prompt | 600 |
@@ -125,6 +126,33 @@ Know what you give away:
 
 The limits still hold with `--yes`: the step, token and time limits, 512 KiB per file and
 4 MiB written per run, the 30 s command timeout.
+
+### Continuing a conversation: `--session`
+
+Without `--session`, every run starts fresh and nothing is kept. With `--session NAME`,
+the conversation is saved after every step and the next run with the same name continues
+it:
+
+```sh
+rig --session notes "create notes.txt with one line: first"
+rig: session notes (new)
+rig --session notes "what did you write in the last run, and where?"
+rig: session notes: 5 messages, 2 140 bytes, last updated 2026-12-11 09:14 UTC
+```
+
+A name is 1 to 64 letters, digits, `.`, `_` and `-`, not starting with `.`. Each session is
+one JSON file, `~/.local/state/rig/sessions/NAME.json` (in waos `HOME` is `/home`, so it
+survives a reload). It holds the system prompt, every task, answer, tool call and tool
+result, the old tool results trimmed to a stub as in the run. The system prompt is
+replaced by the current one on each run, the limits (`--max-steps` and the others) count
+per run, and the model may change between runs.
+
+rig neither lists nor deletes sessions: use `ls ~/.local/state/rig/sessions` and `rm`.
+A file that cannot be read (not JSON, another format version, over 576 KiB) stops rig
+with exit 2 before any model call and is left as it is; `HOME` unset does too. If a save
+fails (a full disk, say) rig says so once and the run goes on unsaved. Two rigs on the
+same session at once do not wait for each other: each rewrites the whole file, and the
+last save wins.
 
 ### On macOS
 

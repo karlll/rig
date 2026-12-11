@@ -404,3 +404,195 @@ fn a_long_run_stays_within_the_history_and_memory_budgets() {
         "last request's messages: {last} bytes"
     );
 }
+
+/// `rig` with `home` as `HOME` (or no `HOME` at all) and `work` as its working directory.
+fn rig_home(home: Option<&Path>, work: &Path, base_url: &str, args: &[&str]) -> Run {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rig"));
+    cmd.args(args)
+        .current_dir(work)
+        .env_remove("RIG_MODEL")
+        .env("RIG_BASE_URL", base_url)
+        .env("RIG_API_KEY", KEY);
+    match home {
+        Some(h) => cmd.env("HOME", h),
+        None => cmd.env_remove("HOME"),
+    };
+    finish(cmd)
+}
+
+/// Each message as (role, content), content `null` when there is none.
+fn roles_and_contents(messages: &Value) -> Vec<(String, Value)> {
+    messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["role"].as_str().unwrap().to_owned(), m["content"].clone()))
+        .collect()
+}
+
+const SESSION_FILE: &str = ".local/state/rig/sessions/s1.json";
+
+#[test]
+fn a_session_is_created_then_continued() {
+    let home = TempDir::new("session-home");
+    let work = TempDir::new("session-work");
+
+    let first = FakeModel::start(vec![answer("first answer")]);
+    let r = rig_home(
+        Some(&home.0),
+        &work.0,
+        &first.base_url(),
+        &["--session", "s1", "first task"],
+    );
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stderr, "rig: session s1 (new)\n");
+    let file = home.0.join(SESSION_FILE);
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["model"], "deepseek/deepseek-v4.1-flash-1017");
+    let after_first = roles_and_contents(&saved["messages"]);
+    assert_eq!(
+        after_first[1..],
+        [
+            ("user".to_owned(), json!("first task")),
+            ("assistant".to_owned(), json!("first answer")),
+        ]
+    );
+    assert_eq!(after_first[0].0, "system");
+
+    let second = FakeModel::start(vec![answer("second answer")]);
+    let r = rig_home(
+        Some(&home.0),
+        &work.0,
+        &second.base_url(),
+        &["--session=s1", "second task"],
+    );
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert!(
+        r.stderr.starts_with("rig: session s1: 3 messages, ")
+            && r.stderr.contains(" bytes, last updated ")
+            && r.stderr.ends_with(" UTC\n"),
+        "{}",
+        r.stderr
+    );
+    // The model sees the first run's messages, then the new task.
+    let requests = second.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = roles_and_contents(&requests[0]["messages"]);
+    assert_eq!(sent[..3], after_first[..]);
+    assert_eq!(sent[3..], [("user".to_owned(), json!("second task"))]);
+    // And the file then holds both runs.
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut want = sent.clone();
+    want.push(("assistant".to_owned(), json!("second answer")));
+    assert_eq!(roles_and_contents(&saved["messages"]), want);
+}
+
+#[test]
+fn an_invalid_session_name_exits_2_before_any_model_call() {
+    let home = TempDir::new("session-bad-name");
+    let model = FakeModel::start(vec![answer("never")]);
+    let r = rig_home(
+        Some(&home.0),
+        &home.0,
+        &model.base_url(),
+        &["--session", "../x", "task"],
+    );
+    assert_eq!(r.code, Some(2), "stderr: {}", r.stderr);
+    assert!(
+        r.stderr.starts_with("rig: invalid session name \"../x\": "),
+        "{}",
+        r.stderr
+    );
+    assert!(model.requests().is_empty());
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_session_without_home_exits_2_before_any_model_call() {
+    let work = TempDir::new("session-no-home");
+    let model = FakeModel::start(vec![answer("never")]);
+    let r = rig_home(
+        None,
+        &work.0,
+        &model.base_url(),
+        &["--session", "s1", "task"],
+    );
+    assert_eq!(r.code, Some(2), "stderr: {}", r.stderr);
+    assert_eq!(
+        r.stderr,
+        "rig: HOME is not set, so there is no place for sessions\n"
+    );
+    assert!(model.requests().is_empty());
+}
+
+#[test]
+fn a_corrupt_session_exits_2_and_is_left_alone() {
+    let home = TempDir::new("session-corrupt");
+    let file = home.0.join(SESSION_FILE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{not json").unwrap();
+    let model = FakeModel::start(vec![answer("never")]);
+    let r = rig_home(
+        Some(&home.0),
+        &home.0,
+        &model.base_url(),
+        &["--session", "s1", "task"],
+    );
+    assert_eq!(r.code, Some(2), "stderr: {}", r.stderr);
+    assert!(
+        r.stderr
+            .starts_with("rig: cannot load session s1: not a session file: "),
+        "{}",
+        r.stderr
+    );
+    assert!(model.requests().is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{not json");
+}
+
+#[test]
+fn without_session_nothing_is_written_under_home() {
+    let home = TempDir::new("no-session-home");
+    let work = TempDir::new("no-session-work");
+    let model = FakeModel::start(vec![answer("done")]);
+    let r = rig_home(Some(&home.0), &work.0, &model.base_url(), &["task"]);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stderr, "");
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_save_is_reported_once_and_the_run_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new("session-read-only");
+    let dir = home.0.join(".local/state/rig/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let model = FakeModel::start(vec![
+        tool_call("list_dir", json!({"path": "."})),
+        answer("done anyway"),
+    ]);
+    let r = rig_home(
+        Some(&home.0),
+        &home.0,
+        &model.base_url(),
+        &["--session", "s1", "task"],
+    );
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stdout, "done anyway\n");
+    // Three saves failed (two steps and the last); one line says so.
+    assert_eq!(
+        r.stderr.matches("rig: could not save session s1: ").count(),
+        1,
+        "{}",
+        r.stderr
+    );
+    assert!(
+        r.stderr.contains("; the run goes on unsaved\n"),
+        "{}",
+        r.stderr
+    );
+    assert!(!dir.join("s1.json").exists());
+}

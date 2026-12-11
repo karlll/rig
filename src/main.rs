@@ -14,17 +14,21 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::history::History;
 use rig::platform::{Host, RunLimits, peak_memory};
+use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
     Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, WriteBudget,
     WriteFile,
 };
 
 const USAGE: &str =
-    "usage: rig [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] \"task\"
+    "usage: rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS]
+           [--stats] \"task\"
 
 Runs one task with a model reached through valet and prints the answer. Shell commands
 and file changes are asked about on the terminal first.
 
+  --session NAME    keep this run's conversation in the session NAME and continue it next
+                    time (~/.local/state/rig/sessions/NAME.json); created if missing
   --max-steps N     model calls per run (default 30)
   --max-tokens N    tokens per run (default 200000)
   --max-seconds N   wall-clock seconds per run, not counting y/n prompts (default 600)
@@ -81,6 +85,18 @@ fn run() -> u8 {
         }
     };
 
+    // A session is loaded before any model call; a bad one stops the run here (D28).
+    let (session, start) = match &cli.session {
+        None => (None, History::new()),
+        Some(name) => match open_session(name.clone(), cli.limits.max_history) {
+            Ok((session, start)) => (Some(session), start),
+            Err(e) => {
+                eprintln!("rig: {e}");
+                return EXIT_USAGE;
+            }
+        },
+    };
+
     // The file tools write only under the working directory (D20).
     let root = match std::env::current_dir().and_then(|cwd| Root::new(&cwd)) {
         Ok(r) => r,
@@ -118,8 +134,24 @@ fn run() -> u8 {
                 ),
             limits: limits.clone(),
         };
-        // Sessions come with T5 (plans/m2.md); until then nothing is saved.
-        agent.run(History::new(), &cli.task, &mut print_event, &mut |_| Ok(()))
+        let model = config.model.as_str();
+        let mut save = |history: &History| match &session {
+            Some(s) => s.save(model, history),
+            None => Ok(()),
+        };
+        // The first save failure is reported; repeats would only repeat it.
+        let mut save_failed = false;
+        let mut on_event = |event: Event| match event {
+            Event::SaveFailed { error } => {
+                if !save_failed {
+                    save_failed = true;
+                    let name = session.as_ref().map(|s| s.name.as_str()).unwrap_or("");
+                    eprintln!("{}", save_failed_line(name, error));
+                }
+            }
+            other => print_event(other),
+        };
+        agent.run(start, &cli.task, &mut on_event, &mut save)
     };
 
     let code = match outcome {
@@ -147,6 +179,74 @@ fn run() -> u8 {
     code
 }
 
+/// The session `name` in `$HOME/.local/state/rig/sessions`, loaded if its file exists, and
+/// the history to start from; the start line is printed on stderr. The error is the line
+/// to print after `rig: `.
+fn open_session(name: SessionName, max_history: usize) -> Result<(Session, History), String> {
+    let dir = session_dir(|k| std::env::var(k).ok())?;
+    let mut session = Session::new(name, &dir);
+    match session.load(max_history) {
+        Ok(None) => {
+            eprintln!("rig: session {} (new)", session.name);
+            Ok((session, History::new()))
+        }
+        Ok(Some(file)) => {
+            let SessionFile {
+                updated, messages, ..
+            } = file;
+            let history = History::from_messages(messages);
+            eprintln!(
+                "{}",
+                session_line(
+                    session.name.as_str(),
+                    history.len(),
+                    history.bytes(),
+                    updated
+                )
+            );
+            Ok((session, history))
+        }
+        Err(e) => Err(format!("cannot load session {}: {e}", session.name)),
+    }
+}
+
+/// `rig: session foo: 23 messages, 41 230 bytes, last updated 2026-12-10 14:02 UTC`.
+fn session_line(name: &str, messages: usize, bytes: usize, updated: u64) -> String {
+    let what = if messages == 1 { "message" } else { "messages" };
+    format!(
+        "rig: session {name}: {messages} {what}, {} bytes, last updated {}",
+        group(bytes as u64),
+        utc_minute(updated)
+    )
+}
+
+/// `rig: could not save session foo: <error>; the run goes on unsaved`.
+fn save_failed_line(name: &str, error: &str) -> String {
+    format!("rig: could not save session {name}: {error}; the run goes on unsaved")
+}
+
+/// Unix seconds as `2026-12-10 14:02 UTC` (the proleptic Gregorian calendar; no time zone
+/// data, so UTC on both targets).
+fn utc_minute(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Howard Hinnant's days_from_civil, inverted.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3_600,
+        rest % 3_600 / 60
+    )
+}
+
 fn usage_error(message: &str) -> u8 {
     eprintln!("rig: {message}\n\n{USAGE}");
     EXIT_USAGE
@@ -158,6 +258,7 @@ struct Cli {
     limits: Limits,
     grants: Grants,
     stats: bool,
+    session: Option<SessionName>,
     task: String,
 }
 
@@ -174,6 +275,7 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
         limits,
         grants: Grants::default(),
         stats: false,
+        session: None,
         task: String::new(),
     };
     let mut task: Option<String> = None;
@@ -213,6 +315,13 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
             }
             "--max-tokens" => cli.limits.max_tokens = value()?,
             "--max-seconds" => cli.limits.max_time = Duration::from_secs(value()?),
+            "--session" => {
+                let name = inline
+                    .clone()
+                    .or_else(|| args.next())
+                    .ok_or("--session needs a name")?;
+                cli.session = Some(SessionName::parse(&name)?);
+            }
             "--yes" => {
                 let kinds = inline
                     .clone()
@@ -268,7 +377,7 @@ fn print_event(event: Event) {
             before,
             after,
         } => eprintln!("{}", trimmed_line(results, before, after)),
-        // Not yet reached: nothing is saved before T5 (plans/m2.md).
+        // `run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
 }
@@ -814,6 +923,39 @@ mod tests {
             new_text: "\u{9b}2J",
         });
         assert!(text.contains("  - ?[1A\n  + ?2J\n"), "{text}");
+    }
+
+    #[test]
+    fn session_takes_a_valid_name_inline_or_as_the_next_argument() {
+        assert_eq!(cli(&["task"]).session, None);
+        let s1 = SessionName::parse("s1").unwrap();
+        assert_eq!(cli(&["--session", "s1", "task"]).session, Some(s1.clone()));
+        assert_eq!(cli(&["task", "--session=s1"]).session, Some(s1));
+        let e = parse(&["--session", "../x", "task"]).unwrap_err();
+        assert!(e.starts_with("invalid session name \"../x\""), "{e}");
+        assert!(parse(&["--session=", "task"]).is_err());
+        assert_eq!(parse(&["--session"]).unwrap_err(), "--session needs a name");
+    }
+
+    #[test]
+    fn session_lines() {
+        assert_eq!(
+            session_line("foo", 23, 41_230, 1_765_375_320),
+            "rig: session foo: 23 messages, 41 230 bytes, last updated 2025-12-10 14:02 UTC"
+        );
+        assert!(session_line("foo", 1, 10, 0).contains(": 1 message, 10 bytes,"));
+        assert_eq!(
+            save_failed_line("foo", "disk full"),
+            "rig: could not save session foo: disk full; the run goes on unsaved"
+        );
+    }
+
+    #[test]
+    fn utc_minutes() {
+        assert_eq!(utc_minute(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_minute(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(utc_minute(1_798_761_599), "2026-12-31 23:59 UTC");
+        assert_eq!(utc_minute(1_798_761_600), "2027-01-01 00:00 UTC");
     }
 
     #[test]
