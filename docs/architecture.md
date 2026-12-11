@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: M0 and M1. Last updated: 2026-12-09.*
+*Covers: M0, M1 and M2. Last updated: 2026-12-11.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -31,7 +31,7 @@ guards exist before anything that makes a run longer or more expensive.
 | Part | What it is | In rig | Milestone |
 |---|---|---|---|
 | **Model** | The LLM that reasons and chooses the next action | An OpenAI-compatible chat-completions client behind the `Platform` trait, reached through valet | M0 |
-| **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit; above a target, old tool results are trimmed to a stub (D25). Persisting it comes later | M0 (bounded history), M2 |
+| **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit; above a target, old tool results are trimmed to a stub (D25). With `--session NAME` it is saved to a file after every step and the next run continues it (D26–D28) | M0 (bounded history), M2 (trimming, sessions) |
 | **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`, `edit_file`) |
 | **Planning** | Breaking a task into steps and tracking them | Not yet designed; see `PLAN.md`, M3 | M3 |
 
@@ -110,6 +110,16 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 5. **Errors from the model API are classified.** Some end the run, some are waited out,
    some are retried a bounded number of times (see § 4).
 
+A run starts from a history: empty, or a session loaded by `main.rs` before the loop
+(`Session::load`, size-checked, D26). Its system message is replaced by the current
+prompt, then the task is appended (D28). After every step, once the step's messages are
+all in the history (the assistant reply and every tool result, the answer, or the stop),
+the loop calls a save hook, and once more before it returns, so a session file always
+holds a valid conversation and an interrupt loses at most the step in progress. With
+`--session` the hook is `Session::save`, an atomic rewrite of the whole file; without it,
+the hook does nothing. A failed save is reported (`Event::SaveFailed`) and the run goes
+on: the work in the working directory matters more than its record.
+
 The outcome type (`Outcome`, `StopReason` and the loop are in `src/agent.rs`, the guards
 that produce the stops in `src/guards.rs`):
 
@@ -177,21 +187,22 @@ outside `src/platform/` and `src/main.rs` is plain `std`.
 
 ```
 src/
-  main.rs            # the CLI: flags (--yes), Config::from_env, the Policy around the terminal Confirm and its previews, output, exit codes
+  main.rs            # the CLI: flags (--yes, --session), Config::from_env, loading the session and the save hook, the Policy around the terminal Confirm and its previews, output, exit codes
   lib.rs             # the modules below, public so the tests can use them
   config.rs          # Config (RIG_* variables), Limits and their defaults
   api.rs             # chat-completion types; ApiError and its classification
   client.rs          # ModelClient: one model call with deadline, body cap, retries, 429 waits
   history.rs         # History: the messages and their serialized size; trim (D25)
   guards.rs          # Budget (steps, tokens, time, history), Repetition, Stall
-  agent.rs           # Agent::run, the loop of § 3; Outcome, StopReason, Event, Stats
+  agent.rs           # Agent::run, the loop of § 3, from a starting history with a save hook; Outcome, StopReason, Event, Stats
+  session.rs         # SessionName, session_dir, Session::load and save: the session files (D26, D27)
   tools/
     mod.rs           # Tool trait, Registry (dispatch, the cap on each result)
     confirm.rs       # Request, Confirm, Decision; Grants and Policy (--yes); the decline and cannot-ask texts
     files.rs         # read_file, list_dir
     paths.rs         # Root::resolve_for_write: where the file tools may write (D20)
     shell.rs         # shell
-    write.rs         # write_file, edit_file; WriteBudget, write_atomic
+    write.rs         # write_file, edit_file; WriteBudget, write_atomic and write_atomic_path
   platform/
     mod.rs           # trait Platform, its types, supervise (timeouts, capped readers), the cfg switch
     native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage)

@@ -8,8 +8,10 @@ valet proxy, so it never holds a provider key.
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** M1 done — one task per run, five tools (`read_file`, `list_dir`,
-`write_file`, `edit_file`, `shell`), every guard in place, `--yes` for runs without prompts. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+**Status:** M2 built, its exit check pending — five tools (`read_file`, `list_dir`,
+`write_file`, `edit_file`, `shell`), every guard in place, `--yes` for runs without
+prompts, old tool results trimmed so long runs fit, and `--session` to continue a
+conversation in the next run. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Building
@@ -62,6 +64,11 @@ rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=K
 
 The answer goes to stdout and nothing else does. stderr gets one line per tool call
 (`rig: [2] read_file: Cargo.toml`), retries, the stop reason, and the `--stats` line.
+
+The conversation is kept under 512 KiB. Once it passes 256 KiB, rig replaces the oldest
+tool results with a short stub naming their size, keeping the last six whole, and says
+so: `rig: trimmed 3 old tool results (268114 → 251002 history bytes)`. The model can
+read a file again if it needs it.
 
 Before each shell command rig asks on the terminal: `rig: run `ls -la`? [y/N]`. Only `y`
 or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal (a pipe,

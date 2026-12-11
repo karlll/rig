@@ -144,7 +144,7 @@ The `waos` crate has no stability promise of its own: it changes with waos. Pin 
 5. **The network from waos is the browser's `fetch`:**
    - CORS applies. A server that does not allow the page's origin fails the same way as one that is down: `ECONNREFUSED`, which `std` shows as `ConnectionRefused`.
    - For the Anthropic API, send `anthropic-dangerous-direct-browser-access: true`. It is harmless from the native build, so send it from both.
-6. **The file system:** `/tmp` lives in memory and is gone after a reload; `/home` persists in the browser. Use absolute paths, or paths given as arguments.
+6. **The file system:** `/tmp` lives in memory and is gone after a reload; `/home` persists in the browser. Use absolute paths, or paths given as arguments. `HOME` is `/home`, so what a program keeps under `$HOME` survives a reload: rig's sessions live in `/home/.local/state/rig/sessions/` (D27).
 7. **Environment variables work.** The waos shell has no `VAR=value command` yet (waos task #104), so set them with `export VAR=value` first.
 
 The spike's HTTP call, as an example of the two implementations:
