@@ -12,6 +12,7 @@ use rig::agent::{Agent, Event, Outcome, Stats, StopReason};
 use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
+use rig::history::History;
 use rig::platform::{Host, RunLimits, peak_memory};
 use rig::tools::{
     Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, WriteBudget,
@@ -117,7 +118,8 @@ fn run() -> u8 {
                 ),
             limits: limits.clone(),
         };
-        agent.run(&cli.task, &mut print_event)
+        // Sessions come with T5 (plans/m2.md); until then nothing is saved.
+        agent.run(History::new(), &cli.task, &mut print_event, &mut |_| Ok(()))
     };
 
     let code = match outcome {
@@ -266,6 +268,8 @@ fn print_event(event: Event) {
             before,
             after,
         } => eprintln!("{}", trimmed_line(results, before, after)),
+        // Not yet reached: nothing is saved before T5 (plans/m2.md).
+        Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
 }
 

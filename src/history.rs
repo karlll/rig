@@ -41,6 +41,20 @@ impl History {
         History { messages, bytes }
     }
 
+    /// Make `content` the system prompt: it replaces the first message if that is a
+    /// system message, else it is inserted before the others.
+    pub fn replace_system(&mut self, content: String) {
+        let system = Message::System { content };
+        self.bytes += json_len(&system);
+        match self.messages.first_mut() {
+            Some(first @ Message::System { .. }) => {
+                self.bytes -= json_len(first);
+                *first = system;
+            }
+            _ => self.messages.insert(0, system),
+        }
+    }
+
     /// Append `message` and add its serialized size.
     pub fn push(&mut self, message: Message) {
         self.bytes += json_len(&message);
@@ -171,6 +185,30 @@ mod tests {
         assert_eq!(h.messages(), &msgs[..]);
         assert_eq!(h.bytes(), pushed.bytes());
         assert_eq!(History::from_messages(Vec::new()).bytes(), 0);
+    }
+
+    #[test]
+    fn replace_system_replaces_the_first_or_inserts_one() {
+        let user = Message::User {
+            content: "task".into(),
+        };
+        let system = |c: &str| Message::System { content: c.into() };
+        let recount = |h: &History| -> usize { h.messages().iter().map(json_len).sum() };
+
+        let mut h = History::from_messages(vec![system("old, and long"), user.clone()]);
+        h.replace_system("new".into());
+        assert_eq!(h.messages(), [system("new"), user.clone()]);
+        assert_eq!(h.bytes(), recount(&h));
+
+        let mut h = History::from_messages(vec![user.clone()]);
+        h.replace_system("new".into());
+        assert_eq!(h.messages(), [system("new"), user.clone()]);
+        assert_eq!(h.bytes(), recount(&h));
+
+        let mut h = History::new();
+        h.replace_system("new".into());
+        assert_eq!(h.messages(), [system("new")]);
+        assert_eq!(h.bytes(), recount(&h));
     }
 
     fn tool(id: &str, len: usize) -> Message {

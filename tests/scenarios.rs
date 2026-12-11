@@ -9,12 +9,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::{FakeModel, Scripted, answer, stalled, tool_call, tool_calls, valet_error};
-use rig::agent::{Agent, Event, Outcome, Stats, StopReason};
-use rig::api::ApiError;
+use rig::agent::{Agent, Event, NOT_RUN, Outcome, SYSTEM_PROMPT, Stats, StopReason};
+use rig::api::{ApiError, FunctionCall, Message, ToolCall};
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::guards::NUDGE;
-use rig::history::TRIMMED_PREFIX;
+use rig::history::{History, TRIMMED_PREFIX};
 use rig::platform::{Host, RunLimits};
 use rig::tools::{
     Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget,
@@ -69,9 +69,22 @@ struct Run {
     confirm: FakeConfirm,
     events: Vec<String>,
     elapsed: Duration,
+    /// The history as each call of the save hook saw it.
+    saves: Vec<Vec<Message>>,
 }
 
 fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run {
+    run_from(History::new(), script, limits, confirm_answer, false)
+}
+
+/// A run started from `start`; with `fail_saves`, every save fails.
+fn run_from(
+    start: History,
+    script: Vec<Scripted>,
+    limits: Limits,
+    confirm_answer: bool,
+    fail_saves: bool,
+) -> Run {
     let model = FakeModel::start(script);
     let config = Config {
         base_url: model.base_url(),
@@ -83,7 +96,8 @@ fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run 
         asked: Vec::new(),
     };
     let mut events = Vec::new();
-    let start = Instant::now();
+    let mut saves = Vec::new();
+    let started = Instant::now();
     let (outcome, stats) = {
         let mut agent = Agent {
             client: ModelClient::new(&Host, &config, &limits),
@@ -94,14 +108,27 @@ fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run 
             )),
             limits: limits.clone(),
         };
-        agent.run("the task", &mut |e| {
-            events.push(match e {
-                Event::ToolCall { step, name, .. } => format!("call {step} {name}"),
-                Event::ToolResult { step, name, .. } => format!("result {step} {name}"),
-                Event::Retry { attempt, .. } => format!("retry {attempt}"),
-                Event::Trimmed { results, .. } => format!("trimmed {results}"),
-            })
-        })
+        agent.run(
+            start,
+            "the task",
+            &mut |e| {
+                events.push(match e {
+                    Event::ToolCall { step, name, .. } => format!("call {step} {name}"),
+                    Event::ToolResult { step, name, .. } => format!("result {step} {name}"),
+                    Event::Retry { attempt, .. } => format!("retry {attempt}"),
+                    Event::Trimmed { results, .. } => format!("trimmed {results}"),
+                    Event::SaveFailed { error } => format!("save failed: {error}"),
+                })
+            },
+            &mut |h| {
+                saves.push(h.messages().to_vec());
+                if fail_saves {
+                    Err(std::io::Error::other("disk full"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
     };
     Run {
         outcome,
@@ -109,7 +136,8 @@ fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run 
         requests: model.requests(),
         confirm,
         events,
-        elapsed: start.elapsed(),
+        elapsed: started.elapsed(),
+        saves,
     }
 }
 
@@ -505,7 +533,7 @@ fn a_file_is_written_then_edited() {
                 )),
             limits: limits.clone(),
         };
-        agent.run("the task", &mut |_| {})
+        agent.run(History::new(), "the task", &mut |_| {}, &mut |_| Ok(()))
     };
     assert_eq!(outcome, Outcome::Answer("done".into()));
     assert_eq!(
@@ -524,4 +552,254 @@ fn a_file_is_written_then_edited() {
         "edited notes/todo.md: 29 → 33 bytes"
     );
     assert_eq!(budget.used(), 29 + 33);
+}
+
+// Starting from a history, and saving (plans/m2.md, T4).
+
+fn system(c: &str) -> Message {
+    Message::System { content: c.into() }
+}
+
+fn user(c: &str) -> Message {
+    Message::User { content: c.into() }
+}
+
+fn said(c: &str) -> Message {
+    Message::Assistant {
+        content: Some(c.into()),
+        tool_calls: Vec::new(),
+    }
+}
+
+fn calls(ids: &[&str]) -> Message {
+    Message::Assistant {
+        content: None,
+        tool_calls: ids
+            .iter()
+            .map(|id| ToolCall {
+                id: (*id).into(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: "list_dir".into(),
+                    arguments: format!(r#"{{"path":"/nonexistent/{id}"}}"#),
+                },
+            })
+            .collect(),
+    }
+}
+
+fn result(id: &str, c: &str) -> Message {
+    Message::Tool {
+        tool_call_id: id.into(),
+        content: c.into(),
+    }
+}
+
+/// A valid conversation: a system prompt first, and every tool call answered by a tool
+/// message, in order, right after the assistant message that made it.
+fn assert_valid(messages: &[Message]) {
+    assert!(matches!(messages.first(), Some(Message::System { .. })));
+    let mut open: Vec<&str> = Vec::new();
+    for m in messages {
+        match m {
+            Message::Tool { tool_call_id, .. } => {
+                assert_eq!(open.first(), Some(&tool_call_id.as_str()), "{messages:?}");
+                open.remove(0);
+            }
+            other => {
+                assert!(open.is_empty(), "unanswered calls {open:?} in {messages:?}");
+                if let Message::Assistant { tool_calls, .. } = other {
+                    open = tool_calls.iter().map(|c| c.id.as_str()).collect();
+                }
+            }
+        }
+    }
+    assert!(open.is_empty(), "unanswered calls {open:?} in {messages:?}");
+}
+
+fn as_messages(r: &Run, i: usize) -> Vec<Message> {
+    serde_json::from_value(Value::Array(messages(r, i).clone())).unwrap()
+}
+
+#[test]
+fn a_resumed_run_sends_the_old_messages_the_new_prompt_and_the_task_last() {
+    let start = History::from_messages(vec![
+        system("an old system prompt"),
+        user("the first task"),
+        said("the first answer"),
+    ]);
+    let r = run_from(start, vec![answer("again")], Limits::default(), true, false);
+    assert_eq!(r.outcome, Outcome::Answer("again".into()));
+    let sent = as_messages(&r, 0);
+    assert_eq!(sent.len(), 4);
+    let Message::System { content } = &sent[0] else {
+        panic!("{sent:?}")
+    };
+    assert!(content.starts_with(SYSTEM_PROMPT), "{content}");
+    assert_eq!(
+        sent[1..],
+        [
+            user("the first task"),
+            said("the first answer"),
+            user("the task")
+        ]
+    );
+}
+
+#[test]
+fn a_history_without_a_system_prompt_gets_one() {
+    let start = History::from_messages(vec![user("the first task"), said("done")]);
+    let r = run_from(start, vec![answer("ok")], Limits::default(), true, false);
+    let sent = as_messages(&r, 0);
+    assert_eq!(sent.len(), 4);
+    assert!(matches!(&sent[0], Message::System { content } if content.starts_with(SYSTEM_PROMPT)));
+}
+
+#[test]
+fn a_run_that_ended_in_a_stop_can_be_continued() {
+    // As a repetition leaves it: the calls after the one that tripped it are NOT_RUN.
+    let start = History::from_messages(vec![
+        system("old"),
+        user("the first task"),
+        calls(&["c1", "c2"]),
+        result("c1", "error: not found"),
+        result("c2", NOT_RUN),
+    ]);
+    let r = run_from(
+        start,
+        vec![answer("carried on")],
+        Limits::default(),
+        true,
+        false,
+    );
+    assert_eq!(r.outcome, Outcome::Answer("carried on".into()));
+    assert_eq!(r.requests.len(), 1);
+    let sent = as_messages(&r, 0);
+    assert_valid(&sent);
+    assert_eq!(
+        sent[2..5],
+        [
+            calls(&["c1", "c2"]),
+            result("c1", "error: not found"),
+            result("c2", NOT_RUN)
+        ]
+    );
+    assert_eq!(sent[5], user("the task"));
+}
+
+#[test]
+fn the_history_is_saved_after_every_step_and_at_the_end() {
+    let r = run(
+        vec![
+            tool_call("list_dir", json!({"path": "/nonexistent/a"})),
+            tool_calls(&[
+                ("list_dir", json!({"path": "/nonexistent/b"})),
+                ("list_dir", json!({"path": "/nonexistent/c"})),
+            ]),
+            stalled(),
+            answer("done"),
+        ],
+        Limits::default(),
+    );
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert_eq!(r.stats.steps, 4);
+    assert_eq!(r.saves.len(), 4 + 1);
+    for saved in &r.saves {
+        assert_valid(saved);
+    }
+    // Each step's save holds everything the next request sends.
+    for i in 1..4 {
+        assert_eq!(r.saves[i - 1], as_messages(&r, i));
+    }
+    // After the nudge step: the empty reply and the nudge.
+    assert_eq!(r.saves[2].last(), Some(&user(NUDGE)));
+    // The last two: the answer, the same both times.
+    assert_eq!(r.saves[3].last(), Some(&said("done")));
+    assert_eq!(r.saves[3], r.saves[4]);
+}
+
+#[test]
+fn a_stop_is_saved_with_every_call_answered() {
+    // A repetition trips on the third identical call; the call after it is NOT_RUN.
+    let same = || ("list_dir", json!({"path": "/nonexistent/same"}));
+    let r = run(
+        vec![tool_calls(&[
+            same(),
+            same(),
+            same(),
+            ("list_dir", json!({"path": "/x"})),
+        ])],
+        Limits::default(),
+    );
+    assert!(
+        matches!(r.outcome, Outcome::Stopped(StopReason::Repetition { .. })),
+        "{:?}",
+        r.outcome
+    );
+    assert_eq!(r.saves.len(), r.stats.steps as usize + 1);
+    let last = r.saves.last().unwrap();
+    assert_valid(last);
+    assert!(matches!(last.last(), Some(Message::Tool { content, .. }) if content == NOT_RUN));
+}
+
+#[test]
+fn a_run_stopped_before_any_call_is_still_saved_once() {
+    let limits = Limits {
+        max_steps: 0,
+        ..Limits::default()
+    };
+    let r = run(vec![answer("never")], limits);
+    assert!(r.requests.is_empty());
+    assert_eq!(r.saves.len(), 1);
+    assert_eq!(r.saves[0].last(), Some(&user("the task")));
+}
+
+#[test]
+fn failing_saves_do_not_stop_the_run() {
+    let r = run_from(
+        History::new(),
+        vec![
+            tool_call("list_dir", json!({"path": "/nonexistent/a"})),
+            answer("done anyway"),
+        ],
+        Limits::default(),
+        true,
+        true,
+    );
+    assert_eq!(r.outcome, Outcome::Answer("done anyway".into()));
+    let failed: Vec<_> = r
+        .events
+        .iter()
+        .filter(|e| e.starts_with("save failed"))
+        .collect();
+    assert_eq!(failed, ["save failed: disk full"; 3]);
+}
+
+#[test]
+fn a_resumed_run_gets_its_full_step_limit() {
+    // A history of 5 earlier steps; this run may take 2 more.
+    let mut earlier = vec![system("old"), user("the first task")];
+    for i in 0..5 {
+        let id = format!("old{i}");
+        earlier.push(calls(&[&id]));
+        earlier.push(result(&id, "error: not found"));
+    }
+    earlier.push(said("the first answer"));
+    let limits = Limits {
+        max_steps: 2,
+        ..Limits::default()
+    };
+    let r = run_from(
+        History::from_messages(earlier),
+        vec![
+            tool_call("list_dir", json!({"path": "/nonexistent/new"})),
+            answer("done"),
+        ],
+        limits,
+        true,
+        false,
+    );
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert_eq!(r.stats.steps, 2);
+    assert_eq!(r.requests.len(), 2);
 }

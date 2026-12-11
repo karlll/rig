@@ -62,11 +62,16 @@ fn real_model_reads_a_file_and_answers() {
             "Read the file {} with read_file and reply with only the word it contains.",
             file.display()
         );
-        agent.run(&task, &mut |e| {
-            if let rig::agent::Event::ToolCall { name, .. } = e {
-                calls.push(name.to_owned());
-            }
-        })
+        agent.run(
+            rig::history::History::new(),
+            &task,
+            &mut |e| {
+                if let rig::agent::Event::ToolCall { name, .. } = e {
+                    calls.push(name.to_owned());
+                }
+            },
+            &mut |_| Ok(()),
+        )
     };
     let _ = fs::remove_dir_all(&dir);
 

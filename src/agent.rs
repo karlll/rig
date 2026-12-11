@@ -1,6 +1,7 @@
 //! The agent loop (architecture.md § 3, D5, D9): ask the model, run the tools it asks
 //! for, feed the results back, until it answers or a guard stops the run.
 
+use std::io;
 use std::time::{Duration, Instant};
 
 use crate::api::{ApiError, Message, ToolCall};
@@ -76,6 +77,8 @@ pub enum Event<'a> {
         before: usize,
         after: usize,
     },
+    /// Saving the history failed; the run goes on. `error` is the error's text.
+    SaveFailed { error: &'a str },
 }
 
 /// Why a run stopped without an answer (D9).
@@ -135,17 +138,35 @@ pub struct Agent<'a> {
 impl Agent<'_> {
     /// Runs `task` to an answer or a stop (architecture.md § 3, plans/m0.md "The loop").
     /// Every way out is an `Outcome`; nothing here waits without a bound.
-    pub fn run(&mut self, task: &str, on_event: &mut dyn FnMut(Event)) -> (Outcome, Stats) {
-        let start = Instant::now();
-        let mut budget = Budget::new(&self.limits, start);
+    ///
+    /// `start` is empty for a new run, or a loaded session (D28): its system message is
+    /// replaced by the current system prompt (or one is inserted), then `task` is appended.
+    /// The limits count for this run alone. `save` is called after every step, once the
+    /// step's messages are all in the history (the reply and every tool result, or the
+    /// answer, or the nudge), and once more before returning; a save error is reported as
+    /// [`Event::SaveFailed`] and the run goes on.
+    pub fn run(
+        &mut self,
+        start: History,
+        task: &str,
+        on_event: &mut dyn FnMut(Event),
+        save: &mut dyn FnMut(&History) -> io::Result<()>,
+    ) -> (Outcome, Stats) {
+        let mut save = |history: &History, on_event: &mut dyn FnMut(Event)| {
+            if let Err(e) = save(history) {
+                on_event(Event::SaveFailed {
+                    error: &e.to_string(),
+                });
+            }
+        };
+        let started = Instant::now();
+        let mut budget = Budget::new(&self.limits, started);
         let mut repetition = Repetition::new(self.limits.repeat_window, self.limits.repeat_limit);
         let mut stall = Stall::new(self.limits.stall_limit);
         let schemas = self.tools.schemas();
 
-        let mut history = History::new();
-        history.push(Message::System {
-            content: system_prompt(),
-        });
+        let mut history = start;
+        history.replace_system(system_prompt());
         history.push(Message::User {
             content: task.to_owned(),
         });
@@ -202,35 +223,39 @@ impl Agent<'_> {
                 content: content.clone(),
                 tool_calls: calls.clone(),
             });
-            match verdict {
-                StallVerdict::Stop(stop) => break Outcome::Stopped(stop),
+            let end = match verdict {
+                StallVerdict::Stop(stop) => Some(Outcome::Stopped(stop)),
                 StallVerdict::Nudge => {
                     history.push(Message::User {
                         content: NUDGE.to_owned(),
                     });
-                    continue;
+                    None
                 }
-                StallVerdict::Ok => {}
-            }
+                // 6. No tool calls (and, not being a stall, some text): the answer.
+                StallVerdict::Ok if calls.is_empty() => {
+                    Some(Outcome::Answer(content.unwrap_or_default()))
+                }
+                // 7. Each tool call in order, each result its own message.
+                StallVerdict::Ok => self
+                    .run_calls(
+                        step,
+                        &calls,
+                        &mut history,
+                        &mut budget,
+                        &mut repetition,
+                        on_event,
+                    )
+                    .err()
+                    .map(Outcome::Stopped),
+            };
 
-            // 6. No tool calls (and, not being a stall, some text): the answer.
-            if calls.is_empty() {
-                break Outcome::Answer(content.unwrap_or_default());
+            // 8. The step's messages are all in: saved, then again or the end.
+            save(&history, on_event);
+            if let Some(outcome) = end {
+                break outcome;
             }
-
-            // 7. Each tool call in order, each result its own message.
-            if let Err(stop) = self.run_calls(
-                step,
-                &calls,
-                &mut history,
-                &mut budget,
-                &mut repetition,
-                on_event,
-            ) {
-                break Outcome::Stopped(stop);
-            }
-            // 8. Again.
         };
+        save(&history, on_event);
 
         let stats = Stats {
             steps: budget.steps(),
