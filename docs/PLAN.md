@@ -83,7 +83,7 @@ tool results, no summarising (D25); one JSON file per session, rewritten after e
 
 ## M3: planning
 
-*Plan: [`plans/m3.md`](plans/m3.md).*
+*Done 2026-12-12: [`plans/m3.md`](plans/m3.md).*
 
 **Goal.** For a task with several parts the model writes a short plan and keeps it current
 while it works; the user sees the progress, and a run that stops early shows what was left.
