@@ -9,7 +9,7 @@ Each milestone gets a detailed plan in `plans/mN.md` (from
 
 The order follows the harness parts (`architecture.md` § 2): first the loop and its guards
 with the smallest useful set of tools (M0), then tools that act (M1), then memory that lasts
-(M2), then planning (M3). The guards come first because a runaway loop is the riskiest
+(M2), then planning (M3), then an interactive mode (M4). The guards come first because a runaway loop is the riskiest
 mechanism (D7), and every later part makes runs longer.
 
 ## M0: a guarded loop, on both targets
@@ -97,6 +97,34 @@ stop after plan-only replies (D31), limits on a plan (D32), unfinished steps at 
 (D33), shown but not approved (D34). Tried on the default model in a
 [spike](spikes/update-plan-tool.md).
 
+## M4: an interactive mode
+
+**Goal.** `rig` without a task takes one task after another in the same conversation (R14),
+and every task still ends in an answer or a stated stop.
+
+**Scope.** Reading tasks from the terminal, one history across them, stopping a running task
+without leaving rig, and y/N questions that earlier input cannot answer. Streamed replies are
+not in it, but its design leaves room for them (D40).
+
+**Exit criteria.**
+
+- A follow-up task uses what an earlier one found, on both targets.
+- After a guard's stop or an interrupt the next task runs, and the history is a valid
+  conversation.
+- Nothing typed or pasted before a y/N question answers it: shown by a test on macOS and by
+  hand in waos.
+- `rig "task"` behaves as before.
+- D24's budgets hold, with peak memory measured after several tasks in one process.
+
+**Decisions.** Settled on 2026-12-12: D35–D40. Still needed, after the
+[spike](spikes/interactive-terminal.md):
+
+- What Ctrl-C does at the prompt, during a task and at a y/N question.
+- How input typed ahead is kept from a y/N question.
+- What a paste of several lines is.
+- What happens when the conversation is full.
+- Whether answers on the terminal have their control characters replaced.
+
 ## Later, unscheduled
 
-- Streamed replies (R13); an interactive mode (R14).
+- Streamed replies (R13).

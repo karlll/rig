@@ -261,3 +261,9 @@ in the same commit.
 | D32 | Limits on a plan | At most 20 steps of 200 bytes each, with exactly one `in_progress` step while any are unfinished. Anything else is an `error:` result the model can correct. 2026-12-12, Karl | — |
 | D33 | Answering with unfinished steps | The answer is accepted. rig prints the plan's progress and the open steps to stderr, then and when a guard stops the run; stdout and exit codes are unchanged. 2026-12-12, Karl | Pushing the model to finish the plan (plans go stale for good reasons; it spends calls on bookkeeping) |
 | D34 | The user and the plan | Shown, not approved: each update prints as a short checklist on stderr. Shell commands and file changes still ask (D16, D21). 2026-12-12, Karl | Approving the plan first (one more prompt, no more safety) |
+| D35 | Starting the interactive mode | `rig` without a task, when stdin is a terminal; otherwise no task is a usage error, as before. 2026-12-12, Karl | — |
+| D36 | Limits in the interactive mode | Steps, tokens and time start over for each task; the history budget covers the whole conversation. 2026-12-12, Karl | — |
+| D37 | After a stop in the interactive mode | The reason is printed and the prompt returns. 2026-12-12, Karl | — |
+| D38 | Saving in the interactive mode | Only with `--session`, as for a single run (D28). 2026-12-12, Karl | — |
+| D39 | Editing the input line | What the terminal itself offers; no line editor and no input history at first. 2026-12-12, Karl | — |
+| D40 | Streaming and M4 | Streamed replies (R13) stay out of M4 and come later; where M4 has a choice, it takes the one that makes them easy to add. 2026-12-12, Karl | Both in one milestone |
