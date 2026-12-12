@@ -3,7 +3,7 @@ id: "d1165d45-e2fe-4d4e-a998-fc209298b32a"
 number: 30
 title: "M3: real-model check, budgets and demo on both targets, docs"
 createdAt: "2026-12-12T12:34:11.398448Z"
-updatedAt: "2026-12-12T12:37:31.360431Z"
+updatedAt: "2026-12-12T16:47:21.450317Z"
 assignees:
 - "Claude Code"
 categories:
@@ -38,8 +38,15 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Peak memory ≤ 8 MiB on both targets; `rig.wasm` ≤ 512 KiB; recorded in the Log.
-- [ ] The spike's tasks re-run and recorded.
-- [ ] `cargo test -- --ignored real_model` passes.
-- [ ] Docs updated as listed; no *(planned)* marker left for M3's parts.
-- [ ] Hand check (Karl, macOS and waos): the demo below.
+- [x] Peak memory ≤ 8 MiB on both targets; `rig.wasm` ≤ 512 KiB; recorded in the Log.
+- [x] The spike's tasks re-run and recorded.
+- [x] `cargo test -- --ignored real_model` passes.
+- [x] Docs updated as listed; no *(planned)* marker left for M3's parts.
+- [x] Hand check (Karl, macOS and waos): the demo below.
+
+## Implementation notes
+
+- macOS benchmark 5.1 / 4.9 MiB, waos (Karl) 5.2 / 5.2 MiB; `rig.wasm` 478 957 bytes. Numbers in the plan's Log, 2026-12-12.
+- The spike's tasks re-run: *simple* never planned; *docs* and *change* always.
+- Demo: waos by Karl; macOS run by the agent at Karl's request.
+- Found on the way: #31 (no sign of how an approved command ended).
