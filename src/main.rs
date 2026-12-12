@@ -738,7 +738,13 @@ mod tests {
     #[test]
     fn exit_codes() {
         assert_eq!(exit_code(&StopReason::StepLimit { steps: 3 }), 3);
-        assert_eq!(exit_code(&StopReason::Stalled { replies: 2 }), 3);
+        assert_eq!(
+            exit_code(&StopReason::Stalled {
+                replies: 2,
+                kind: rig::agent::StallKind::Empty
+            }),
+            3
+        );
         assert_eq!(
             exit_code(&StopReason::TimeLimit {
                 elapsed: Duration::from_secs(1)

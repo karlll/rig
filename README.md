@@ -212,5 +212,5 @@ A stop prints `rig: stopped: <reason>` on stderr:
 | `time limit reached` | `--max-seconds` passed, also when a model call was still running |
 | `history limit reached` | the conversation grew past 512 KiB, even after old tool results were trimmed (rig trims them above 256 KiB, keeping the last six whole) |
 | `repetition` | the same tool call gave the same result 3 times within the last 8 calls |
-| `stalled` | 2 replies in a row with neither a tool call nor an answer |
+| `stalled` | 2 replies in a row with neither a tool call nor an answer, or 5 that only updated the plan |
 | `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::api::{ApiError, Message, ToolCall};
 use crate::client::ModelClient;
 use crate::config::Limits;
-use crate::guards::{Budget, NUDGE, Repetition, Stall, StallVerdict};
+use crate::guards::{Budget, NUDGE, PlanOnly, Repetition, Stall, StallVerdict};
 use crate::history::History;
 use crate::tools::Registry;
 
@@ -96,10 +96,19 @@ pub enum StopReason {
     HistoryLimit { bytes: usize, limit: usize },
     /// The same call to `tool` with the same result `count` times within the window.
     Repetition { tool: String, count: u32 },
-    /// `replies` consecutive replies with neither a tool call nor an answer.
-    Stalled { replies: u32 },
+    /// `replies` replies in a row that got the task no further, in the way `kind` says.
+    Stalled { replies: u32, kind: StallKind },
     /// A model API error that retrying cannot fix.
     Api(ApiError),
+}
+
+/// What the replies of a `StopReason::Stalled` had in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallKind {
+    /// Neither a tool call nor an answer.
+    Empty,
+    /// No tool call but `update_plan` (D31).
+    PlanOnly,
 }
 
 impl std::fmt::Display for StopReason {
@@ -120,10 +129,13 @@ impl std::fmt::Display for StopReason {
                 f,
                 "repetition: the same {tool} call gave the same result {count} times"
             ),
-            StopReason::Stalled { replies } => write!(
-                f,
-                "stalled: {replies} replies in a row with neither a tool call nor an answer"
-            ),
+            StopReason::Stalled { replies, kind } => {
+                write!(f, "stalled: {replies} replies in a row ")?;
+                f.write_str(match kind {
+                    StallKind::Empty => "with neither a tool call nor an answer",
+                    StallKind::PlanOnly => "that only updated the plan",
+                })
+            }
             StopReason::Api(e) => write!(f, "model API error: {e}"),
         }
     }
@@ -165,6 +177,7 @@ impl Agent<'_> {
         let mut budget = Budget::new(&self.limits, started);
         let mut repetition = Repetition::new(self.limits.repeat_window, self.limits.repeat_limit);
         let mut stall = Stall::new(self.limits.stall_limit);
+        let mut plan_only = PlanOnly::new(self.limits.plan_only_limit);
         let schemas = self.tools.schemas();
 
         let mut history = start;
@@ -237,7 +250,8 @@ impl Agent<'_> {
                 StallVerdict::Ok if calls.is_empty() => {
                     Some(Outcome::Answer(content.unwrap_or_default()))
                 }
-                // 7. Each tool call in order, each result its own message.
+                // 7. Each tool call in order, each result its own message. Then, with every
+                // call answered, whether the replies do anything but plan (D31).
                 StallVerdict::Ok => self
                     .run_calls(
                         step,
@@ -247,6 +261,7 @@ impl Agent<'_> {
                         &mut repetition,
                         on_event,
                     )
+                    .and_then(|()| plan_only.observe(&calls))
                     .err()
                     .map(Outcome::Stopped),
             };

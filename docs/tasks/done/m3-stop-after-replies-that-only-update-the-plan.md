@@ -3,8 +3,9 @@ id: "2533bc84-a952-401a-b87c-04114e7f80e9"
 number: 28
 title: "M3: stop after replies that only update the plan"
 createdAt: "2026-12-12T12:34:11.219613Z"
-updatedAt: "2026-12-12T12:34:11.219613Z"
-assignees: []
+updatedAt: "2026-12-12T12:37:06.429779Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "guards"
@@ -38,10 +39,16 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Unit tests: the 5th reply stops; another tool in the reply resets the count.
-- [ ] `tests/scenarios.rs`: a model that sends a differently worded plan forever stops after
+- [x] Unit tests: the 5th reply stops; another tool in the reply resets the count.
+- [x] `tests/scenarios.rs`: a model that sends a differently worded plan forever stops after
       5 model calls as `Stalled { replies: 5, kind: PlanOnly }`, every call with its result.
-- [ ] `tests/scenarios.rs`: 4 plan-only replies and then an answer end in the answer.
-- [ ] `tests/scenarios.rs`: alternating empty and plan-only replies stop the run.
-- [ ] `tests/scenarios.rs`: the identical plan 3 times stops as `Repetition`.
-- [ ] The standard gates.
+- [x] `tests/scenarios.rs`: 4 plan-only replies and then an answer end in the answer.
+- [x] `tests/scenarios.rs`: alternating empty and plan-only replies stop the run.
+- [x] `tests/scenarios.rs`: the identical plan 3 times stops as `Repetition`.
+- [x] The standard gates.
+
+## Implementation notes
+
+- `StallKind::{Empty, PlanOnly}` in `src/agent.rs`; `PlanOnly` in `src/guards.rs`.
+- Alternating plan-only and empty replies stop after 9 model calls (5 plans, 4 empty).
+- Repetition wins when both trip on the same reply: `run_calls` returns first.

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::{FakeModel, Scripted, answer, stalled, tool_call, tool_calls, valet_error};
-use rig::agent::{Agent, Event, NOT_RUN, Outcome, SYSTEM_PROMPT, Stats, StopReason};
+use rig::agent::{Agent, Event, NOT_RUN, Outcome, SYSTEM_PROMPT, StallKind, Stats, StopReason};
 use rig::api::{ApiError, FunctionCall, Message, ToolCall};
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
@@ -409,7 +409,10 @@ fn two_stalls_stop_the_run_after_a_nudge() {
     let r = run(vec![stalled(), stalled()], Limits::default());
     assert_eq!(
         r.outcome,
-        Outcome::Stopped(StopReason::Stalled { replies: 2 })
+        Outcome::Stopped(StopReason::Stalled {
+            replies: 2,
+            kind: StallKind::Empty
+        })
     );
     assert_eq!(r.requests.len(), 2);
     let m = messages(&r, 1);
@@ -872,4 +875,72 @@ fn trimming_leaves_the_plan_as_the_model_wrote_it() {
         sent["tool_calls"][0]["function"]["arguments"],
         steps.to_string()
     );
+}
+
+/// The `n`-th of a series of plans that all differ.
+fn reworded(n: usize) -> Scripted {
+    tool_call(UPDATE_PLAN, plan(&[(&format!("idea {n}"), "in_progress")]))
+}
+
+#[test]
+fn a_model_that_only_rewords_its_plan_is_stopped() {
+    let r = run((0..10).map(reworded).collect(), Limits::default());
+    let stop = StopReason::Stalled {
+        replies: 5,
+        kind: StallKind::PlanOnly,
+    };
+    assert_eq!(
+        stop.to_string(),
+        "stalled: 5 replies in a row that only updated the plan"
+    );
+    assert_eq!(r.outcome, Outcome::Stopped(stop));
+    assert_eq!(r.requests.len(), 5);
+    // The last plan has its result too, so a session can go on from here.
+    assert_valid(r.saves.last().unwrap());
+    assert_eq!(
+        r.saves.last().unwrap().last(),
+        Some(&Message::Tool {
+            tool_call_id: match &r.saves.last().unwrap()[r.saves.last().unwrap().len() - 2] {
+                Message::Assistant { tool_calls, .. } => tool_calls[0].id.clone(),
+                other => panic!("{other:?}"),
+            },
+            content: "plan updated: 0 of 1 done".into(),
+        })
+    );
+}
+
+#[test]
+fn four_plan_only_replies_and_an_answer_are_an_answer() {
+    let mut script: Vec<_> = (0..4).map(reworded).collect();
+    script.push(answer("done"));
+    let r = run(script, Limits::default());
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert_eq!(r.requests.len(), 5);
+}
+
+#[test]
+fn empty_replies_between_plans_do_not_hide_them() {
+    let script = (0..10).flat_map(|n| [reworded(n), stalled()]).collect();
+    let r = run(script, Limits::default());
+    assert_eq!(
+        r.outcome,
+        Outcome::Stopped(StopReason::Stalled {
+            replies: 5,
+            kind: StallKind::PlanOnly
+        })
+    );
+    assert_eq!(r.requests.len(), 9);
+}
+
+#[test]
+fn the_same_plan_three_times_is_repetition() {
+    let r = run((0..5).map(|_| reworded(0)).collect(), Limits::default());
+    assert_eq!(
+        r.outcome,
+        Outcome::Stopped(StopReason::Repetition {
+            tool: UPDATE_PLAN.into(),
+            count: 3
+        })
+    );
+    assert_eq!(r.requests.len(), 3);
 }

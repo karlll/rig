@@ -9,11 +9,12 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use crate::agent::StopReason;
-use crate::api::{Choice, Message};
+use crate::agent::{StallKind, StopReason};
+use crate::api::{Choice, Message, ToolCall};
 use crate::client::CallCost;
 use crate::config::Limits;
 use crate::history::History;
+use crate::tools::UPDATE_PLAN;
 
 /// What the loop tells the model after a stalled reply that does not stop the run.
 pub const NUDGE: &str = "Continue, or give your final answer.";
@@ -187,6 +188,7 @@ impl Stall {
         if self.count >= self.limit {
             StallVerdict::Stop(StopReason::Stalled {
                 replies: self.count,
+                kind: StallKind::Empty,
             })
         } else {
             StallVerdict::Nudge
@@ -203,6 +205,38 @@ fn is_stalled(choice: &Choice) -> bool {
         }
         // Any other role from the model is no answer either.
         _ => true,
+    }
+}
+
+/// Counts replies in a row whose tool calls are all `update_plan` (D31). A model that keeps
+/// rewording its plan never makes the same call twice, so `Repetition` does not see it.
+#[derive(Debug, Clone)]
+pub struct PlanOnly {
+    limit: u32,
+    count: u32,
+}
+
+impl PlanOnly {
+    pub fn new(limit: u32) -> PlanOnly {
+        PlanOnly { limit, count: 0 }
+    }
+
+    /// Looks at one reply's tool calls, refused plans included; the `limit`-th reply in a
+    /// row is a stop. Only a call to another tool starts the count again: a reply without
+    /// calls is not passed here, so empty replies between plans do not hide them.
+    pub fn observe(&mut self, calls: &[ToolCall]) -> Result<(), StopReason> {
+        if calls.iter().any(|c| c.function.name != UPDATE_PLAN) {
+            self.count = 0;
+            return Ok(());
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count >= self.limit {
+            return Err(StopReason::Stalled {
+                replies: self.count,
+                kind: StallKind::PlanOnly,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -482,7 +516,10 @@ mod tests {
         );
         assert_eq!(
             s.observe(&reply(Some(" \n\t"), "stop", false)),
-            StallVerdict::Stop(StopReason::Stalled { replies: 2 })
+            StallVerdict::Stop(StopReason::Stalled {
+                replies: 2,
+                kind: StallKind::Empty
+            })
         );
     }
 
@@ -529,7 +566,49 @@ mod tests {
         );
         assert_eq!(
             s.observe(&reply(Some(""), "stop", false)),
-            StallVerdict::Stop(StopReason::Stalled { replies: 1 })
+            StallVerdict::Stop(StopReason::Stalled {
+                replies: 1,
+                kind: StallKind::Empty
+            })
         );
+    }
+
+    // PlanOnly
+
+    fn calls(names: &[&str]) -> Vec<ToolCall> {
+        names
+            .iter()
+            .map(|name| ToolCall {
+                id: "c".into(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: (*name).into(),
+                    arguments: "{}".into(),
+                },
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plan_only_replies_stop_at_the_limit() {
+        let mut p = PlanOnly::new(3);
+        assert_eq!(p.observe(&calls(&[UPDATE_PLAN])), Ok(()));
+        assert_eq!(p.observe(&calls(&[UPDATE_PLAN, UPDATE_PLAN])), Ok(()));
+        assert_eq!(
+            p.observe(&calls(&[UPDATE_PLAN])),
+            Err(StopReason::Stalled {
+                replies: 3,
+                kind: StallKind::PlanOnly
+            })
+        );
+    }
+
+    #[test]
+    fn another_tool_in_the_reply_resets_the_plan_count() {
+        let mut p = PlanOnly::new(2);
+        for _ in 0..5 {
+            assert_eq!(p.observe(&calls(&[UPDATE_PLAN])), Ok(()));
+            assert_eq!(p.observe(&calls(&[UPDATE_PLAN, "read_file"])), Ok(()));
+        }
     }
 }

@@ -94,6 +94,8 @@ pub struct Limits {
     pub repeat_limit: u32,
     /// Consecutive stalled replies that stop the run.
     pub stall_limit: u32,
+    /// Replies in a row that only update the plan, which stop the run (D31).
+    pub plan_only_limit: u32,
     /// Retries of one model call on 5xx, timeout or a dropped connection.
     pub max_retries: u32,
     /// Waits of one model call on 429.
@@ -120,6 +122,7 @@ impl Default for Limits {
             repeat_window: 8,
             repeat_limit: 3,
             stall_limit: 2,
+            plan_only_limit: 5,
             max_retries: 2,
             max_rate_waits: 3,
             max_file: 512 * 1024,

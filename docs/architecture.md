@@ -105,6 +105,9 @@ explicit, because the riskiest part of the project is a loop that never stops (D
      the last `keep_results` kept whole (D25, `History::trim`), so `HistoryLimit` is
      reached only when trimming cannot keep up;
    - after each reply: a reply with neither a tool call nor an answer counts as a stall;
+   - after a reply's tool calls: 5 replies in a row that call nothing but `update_plan`
+     count as a stall too (D31, `PlanOnly`). Only a call to another tool resets the
+     count;
    - after each tool call: the same call with the same result, repeated within a window,
      counts as repetition.
 5. **Errors from the model API are classified.** Some end the run, some are waited out,
@@ -135,7 +138,7 @@ pub enum StopReason {
     TimeLimit { elapsed: Duration },
     HistoryLimit { bytes: usize, limit: usize },
     Repetition { tool: String, count: u32 },
-    Stalled { replies: u32 },
+    Stalled { replies: u32, kind: StallKind }, // Empty, or PlanOnly (D31)
     Api(ApiError), // a refusal that retrying cannot fix: 401, 402, 403
 }
 ```
