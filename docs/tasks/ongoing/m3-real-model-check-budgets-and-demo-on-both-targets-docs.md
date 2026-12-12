@@ -3,8 +3,9 @@ id: "d1165d45-e2fe-4d4e-a998-fc209298b32a"
 number: 30
 title: "M3: real-model check, budgets and demo on both targets, docs"
 createdAt: "2026-12-12T12:34:11.398448Z"
-updatedAt: "2026-12-12T12:34:11.398448Z"
-assignees: []
+updatedAt: "2026-12-12T12:37:31.360431Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "docs"

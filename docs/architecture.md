@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: M0, M1 and M2. Last updated: 2026-12-11.*
+*Covers: M0 to M3. Last updated: 2026-12-12.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -32,8 +32,8 @@ guards exist before anything that makes a run longer or more expensive.
 |---|---|---|---|
 | **Model** | The LLM that reasons and chooses the next action | An OpenAI-compatible chat-completions client behind the `Platform` trait, reached through valet | M0 |
 | **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit; above a target, old tool results are trimmed to a stub (D25). With `--session NAME` it is saved to a file after every step and the next run continues it (D26–D28) | M0 (bounded history), M2 (trimming, sessions) |
-| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`, `edit_file`) |
-| **Planning** | Breaking a task into steps and tracking them | *(planned)* A tool, `update_plan`, that the model may use to write its plan and keep it current; the plan lives in the history and changes no limit (D29–D34) | M3 |
+| **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`, `edit_file`), M3 (`update_plan`) |
+| **Planning** | Breaking a task into steps and tracking them | A tool, `update_plan`, that the model may use to write its plan and keep it current; the plan lives in the history and changes no limit. Each update, and what is left when a run ends, is shown on stderr (D29–D34) | M3 |
 
 ## 3. The core loop
 
@@ -196,13 +196,14 @@ src/
   api.rs             # chat-completion types; ApiError and its classification
   client.rs          # ModelClient: one model call with deadline, body cap, retries, 429 waits
   history.rs         # History: the messages and their serialized size; trim (D25)
-  guards.rs          # Budget (steps, tokens, time, history), Repetition, Stall
+  guards.rs          # Budget (steps, tokens, time, history), Repetition, Stall, PlanOnly
   agent.rs           # Agent::run, the loop of § 3, from a starting history with a save hook; Outcome, StopReason, Event, Stats
   session.rs         # SessionName, session_dir, Session::load and save: the session files (D26, D27)
   tools/
     mod.rs           # Tool trait, Registry (dispatch, the cap on each result)
     confirm.rs       # Request, Confirm, Decision; Grants and Policy (--yes); the decline and cannot-ask texts
     files.rs         # read_file, list_dir
+    plan.rs          # update_plan; Plan and its rules (D32)
     paths.rs         # Root::resolve_for_write: where the file tools may write (D20)
     shell.rs         # shell
     write.rs         # write_file, edit_file; WriteBudget, write_atomic and write_atomic_path
