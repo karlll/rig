@@ -16,8 +16,8 @@ use rig::history::History;
 use rig::platform::{Host, RunLimits, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
-    Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, UpdatePlan,
-    WriteBudget, WriteFile,
+    Confirm, Decision, EditFile, Grants, Plan, PlanStep, Policy, Registry, Request, Root,
+    ShellTool, StepStatus, UPDATE_PLAN, UpdatePlan, WriteBudget, WriteFile,
 };
 
 const USAGE: &str =
@@ -116,6 +116,8 @@ fn run() -> u8 {
     let (mut ask_write, mut ask_edit, mut ask_shell) = (&confirm, &confirm, &confirm);
     let limits = cli.limits;
     let budget = WriteBudget::new(limits.max_written);
+    // The last valid plan of this run, for what is left at the end (D33).
+    let mut plan: Option<Plan> = None;
     let (outcome, stats) = {
         let mut agent = Agent {
             client: ModelClient::new(&Host, &config, &limits),
@@ -150,6 +152,14 @@ fn run() -> u8 {
                     eprintln!("{}", save_failed_line(name, error));
                 }
             }
+            Event::ToolCall {
+                step,
+                name: UPDATE_PLAN,
+                arguments,
+            } if let Some(new) = parse_plan(arguments) => {
+                eprintln!("{}", plan_lines(step, &new));
+                plan = Some(new);
+            }
             other => print_event(other),
         };
         agent.run(start, &cli.task, &mut on_event, &mut save)
@@ -174,6 +184,9 @@ fn run() -> u8 {
             exit_code(&stop)
         }
     };
+    if let Some(left) = plan.as_ref().and_then(plan_left) {
+        eprintln!("{left}");
+    }
     if cli.stats {
         eprintln!("rig: {}", stats_line(&stats, peak_memory()));
     }
@@ -381,6 +394,49 @@ fn print_event(event: Event) {
         // `run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
+}
+
+/// The plan in an `update_plan` call's arguments, `None` if the tool will refuse it.
+fn parse_plan(arguments: &str) -> Option<Plan> {
+    Plan::parse(&serde_json::from_str(arguments).ok()?).ok()
+}
+
+/// A plan update as a checklist (D34).
+fn plan_lines(step: u32, plan: &Plan) -> String {
+    let mut text = format!("rig: [{step}] plan: {}", progress(plan));
+    for s in plan.steps() {
+        text.push_str(&plan_step_line(s));
+    }
+    text
+}
+
+/// The steps a run left open (D33); `None` for a finished plan.
+fn plan_left(plan: &Plan) -> Option<String> {
+    if plan.is_finished() {
+        return None;
+    }
+    let mut text = format!("rig: plan: {}, left:", progress(plan));
+    for s in plan.steps() {
+        if s.status != StepStatus::Done {
+            text.push_str(&plan_step_line(s));
+        }
+    }
+    Some(text)
+}
+
+fn progress(plan: &Plan) -> String {
+    format!("{} of {} done", plan.done(), plan.steps().len())
+}
+
+/// A line break, then the step on one line, whatever its text holds.
+fn plan_step_line(step: &PlanStep) -> String {
+    let mark = match step.status {
+        StepStatus::Pending => ' ',
+        StepStatus::InProgress => '>',
+        StepStatus::Done => 'x',
+    };
+    let text = clean(&step.text.replace(['\n', '\r', '\t'], " "));
+    format!("\nrig:   [{mark}] {}", text.trim())
 }
 
 /// A tool call's arguments on one line: a string `path` argument alone (the file tools),
@@ -971,5 +1027,50 @@ mod tests {
         assert_eq!(group(999), "999");
         assert_eq!(group(1234), "1 234");
         assert_eq!(group(4_194_304), "4 194 304");
+    }
+
+    fn plan(steps: &[(&str, &str)]) -> Plan {
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|(text, status)| serde_json::json!({"text": text, "status": status}))
+            .collect();
+        parse_plan(&serde_json::json!({ "steps": steps }).to_string()).unwrap()
+    }
+
+    #[test]
+    fn a_plan_is_a_checklist() {
+        let p = plan(&[
+            ("one", "done"),
+            ("two", "in_progress"),
+            ("three", "pending"),
+        ]);
+        assert_eq!(
+            plan_lines(4, &p),
+            "rig: [4] plan: 1 of 3 done\nrig:   [x] one\nrig:   [>] two\nrig:   [ ] three"
+        );
+        assert_eq!(
+            plan_left(&p).unwrap(),
+            "rig: plan: 1 of 3 done, left:\nrig:   [>] two\nrig:   [ ] three"
+        );
+    }
+
+    #[test]
+    fn a_finished_plan_leaves_nothing() {
+        assert_eq!(plan_left(&plan(&[("one", "done")])), None);
+    }
+
+    #[test]
+    fn a_plan_step_is_one_line_without_control_characters() {
+        let p = plan(&[("a\nb\tc\r\u{1b}[2J", "in_progress")]);
+        assert_eq!(
+            plan_lines(1, &p),
+            "rig: [1] plan: 0 of 1 done\nrig:   [>] a b c ?[2J"
+        );
+    }
+
+    #[test]
+    fn a_plan_the_tool_refuses_is_not_shown_as_one() {
+        assert_eq!(parse_plan("{"), None);
+        assert_eq!(parse_plan(r#"{"steps": []}"#), None);
     }
 }

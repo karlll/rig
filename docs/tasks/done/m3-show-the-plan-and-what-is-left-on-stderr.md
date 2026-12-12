@@ -3,8 +3,9 @@ id: "56692c92-a0df-4a96-aae8-02ec4493fc74"
 number: 29
 title: "M3: show the plan and what is left on stderr"
 createdAt: "2026-12-12T12:34:11.308510Z"
-updatedAt: "2026-12-12T12:34:11.308510Z"
-assignees: []
+updatedAt: "2026-12-12T12:37:31.219462Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "cli"
@@ -36,12 +37,18 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Unit tests for the checklist and closing lines, including a control character and a
+- [x] Unit tests for the checklist and closing lines, including a control character and a
       newline in a step.
-- [ ] `tests/cli.rs`: a run answering with open steps prints them on stderr, only the answer
+- [x] `tests/cli.rs`: a run answering with open steps prints them on stderr, only the answer
       on stdout, and exits 0.
-- [ ] `tests/cli.rs`: a run stopped by `--max-steps` prints `stopped:`, then the open steps,
+- [x] `tests/cli.rs`: a run stopped by `--max-steps` prints `stopped:`, then the open steps,
       and exits 3.
-- [ ] `tests/cli.rs`: a finished plan prints no closing lines; an invalid plan prints the
+- [x] `tests/cli.rs`: a finished plan prints no closing lines; an invalid plan prints the
       ordinary tool-call line.
-- [ ] The standard gates.
+- [x] The standard gates.
+
+## Implementation notes
+
+- `parse_plan`, `plan_lines`, `plan_left` in `src/main.rs`; `Event` is unchanged.
+- A refused plan prints the ordinary tool-call line (JSON, cut as before) and does not replace the last valid plan.
+- `rig.wasm`: 478 957 of 524 288 bytes.

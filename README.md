@@ -63,7 +63,8 @@ rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=K
 | `--stats` | print steps, tokens, time, history size, trimmed tool results and peak memory at the end | off |
 
 The answer goes to stdout and nothing else does. stderr gets one line per tool call
-(`rig: [2] read_file: Cargo.toml`), retries, the stop reason, and the `--stats` line.
+(`rig: [2] read_file: Cargo.toml`), retries, plan updates (see
+`update_plan` below), the stop reason, and the `--stats` line.
 
 The conversation is kept under 512 KiB. Once it passes 256 KiB, rig replaces the oldest
 tool results with a short stub naming their size, keeping the last six whole, and says
@@ -113,7 +114,19 @@ whole new file against the run's 4 MiB.
 
 `update_plan` lets the model write a plan for a longer task and keep it current. The model
 decides when to: rig suggests it for tasks of about five steps or more, and you can ask for
-a plan, or for none, in the task. A plan has at most 20 steps and changes no limit.
+a plan, or for none, in the task. A plan has at most 20 steps and changes no limit. Each
+update is shown on stderr, and nothing is asked:
+
+```
+rig: [4] plan: 1 of 3 done
+rig:   [x] Rename total in prices.py and cart.py
+rig:   [>] Add the negative-price test
+rig:   [ ] Write CHANGES.md
+```
+
+When a run ends, with an answer or stopped, while the plan has open steps, rig names them:
+`rig: plan: 1 of 3 done, left:` and one line each. With `--session` the model still has the
+plan in the next run and can go on from it.
 
 ### Running without prompts: `--yes`
 

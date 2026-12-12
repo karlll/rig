@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::{FakeModel, answer, tool_call, valet_error};
+use common::{FakeModel, Scripted, answer, tool_call, valet_error};
 use rig::tools::{CANNOT_ASK, CANNOT_ASK_WRITE};
 use serde_json::{Value, json};
 
@@ -643,5 +643,64 @@ fn a_plan_is_offered_and_kept_in_the_session() {
         sent[2]["tool_calls"][0]["function"]["arguments"],
         steps.to_string(),
         "{sent}"
+    );
+}
+
+const CHECKLIST: &str = "rig: [1] plan: 1 of 3 done
+rig:   [x] one
+rig:   [>] two
+rig:   [ ] three
+";
+const LEFT: &str = "rig: plan: 1 of 3 done, left:
+rig:   [>] two
+rig:   [ ] three
+";
+
+fn one_of_three() -> Scripted {
+    tool_call(
+        "update_plan",
+        plan(&[
+            ("one", "done"),
+            ("two", "in_progress"),
+            ("three", "pending"),
+        ]),
+    )
+}
+
+#[test]
+fn an_answer_with_open_steps_names_them_on_stderr() {
+    let model = FakeModel::start(vec![one_of_three(), answer("enough")]);
+    let r = rig(&model.base_url(), &["--stats", "task"]);
+    assert_eq!(r.code, Some(0));
+    assert_eq!(r.stdout, "enough\n");
+    let want = format!("{CHECKLIST}{LEFT}rig: stats: ");
+    assert!(r.stderr.starts_with(&want), "{}", r.stderr);
+}
+
+#[test]
+fn a_stopped_run_names_the_open_steps_after_the_reason() {
+    let model = FakeModel::start(vec![one_of_three()]);
+    let r = rig(&model.base_url(), &["--max-steps", "1", "task"]);
+    assert_eq!(r.code, Some(3));
+    assert_eq!(r.stdout, "");
+    assert_eq!(
+        r.stderr,
+        format!("{CHECKLIST}rig: stopped: step limit reached (1 steps)\n{LEFT}")
+    );
+}
+
+#[test]
+fn a_finished_plan_and_a_refused_one_leave_nothing_to_name() {
+    let model = FakeModel::start(vec![
+        tool_call("update_plan", plan(&[("one", "done")])),
+        tool_call("update_plan", plan(&[("one", "active")])),
+        answer("done"),
+    ]);
+    let r = rig(&model.base_url(), &["task"]);
+    assert_eq!(r.code, Some(0));
+    assert_eq!(
+        r.stderr,
+        "rig: [1] plan: 1 of 1 done\nrig:   [x] one\n\
+         rig: [2] update_plan: {\"steps\":[{\"status\":\"active\",\"text\":\"one\"}]}\n"
     );
 }
