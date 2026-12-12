@@ -17,7 +17,9 @@ user by calling tools. You can read files (read_file), list directories (list_di
 shell commands (shell); the user confirms each shell command and may refuse it. Tool \
 results are cut when long, which the result says. Old tool results may be trimmed to \
 save space; the result then says so, and you can call the tool again. Work in small steps, and do not repeat \
-a call that has already given its result. When the task is done, reply with the final \
+a call that has already given its result. For a task of about five steps or more, write a \
+plan with update_plan once you know what the work involves, and keep it current in the \
+same reply as the next step's tool calls. Do not plan a smaller task. When the task is done, reply with the final \
 answer as plain text and no tool call.";
 
 /// The result of a call that was not run because the run stopped before it.

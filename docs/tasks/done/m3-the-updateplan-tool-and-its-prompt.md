@@ -3,8 +3,9 @@ id: "06ee149c-21fb-4ae7-a78d-7cf66d3e8c33"
 number: 27
 title: "M3: the update_plan tool and its prompt"
 createdAt: "2026-12-12T12:34:11.128518Z"
-updatedAt: "2026-12-12T12:34:11.128518Z"
-assignees: []
+updatedAt: "2026-12-12T12:36:17.715169Z"
+assignees:
+- "Claude Code"
 categories:
 - "m3"
 - "planning"
@@ -38,10 +39,16 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Unit tests: each row of the results table; 20 steps and 200 bytes pass, 21 and 201 do
+- [x] Unit tests: each row of the results table; 20 steps and 200 bytes pass, 21 and 201 do
       not; a 200-byte limit counted in bytes with non-ASCII text; all steps done passes.
-- [ ] `tests/scenarios.rs`: a refused plan returns its error to the model and the run goes on.
-- [ ] `tests/scenarios.rs`: after trimming, the plan in the assistant message is unchanged.
-- [ ] `tests/cli.rs`: the request offers `update_plan`; a plan saved with `--session` is in
+- [x] `tests/scenarios.rs`: a refused plan returns its error to the model and the run goes on.
+- [x] `tests/scenarios.rs`: after trimming, the plan in the assistant message is unchanged.
+- [x] `tests/cli.rs`: the request offers `update_plan`; a plan saved with `--session` is in
       the next run's first request, and the file's `version` is still 1.
-- [ ] The standard gates (`CLAUDE.md`, Commands).
+- [x] The standard gates (`CLAUDE.md`, Commands).
+
+## Implementation notes
+
+- As in the plan; no deviations. The first problem in a plan is the one reported.
+- `tests/scenarios.rs` now offers `update_plan` in every scenario.
+- `rig.wasm`: 476 354 of 524 288 bytes.

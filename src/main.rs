@@ -16,8 +16,8 @@ use rig::history::History;
 use rig::platform::{Host, RunLimits, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
-    Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, WriteBudget,
-    WriteFile,
+    Confirm, Decision, EditFile, Grants, Policy, Registry, Request, Root, ShellTool, UpdatePlan,
+    WriteBudget, WriteFile,
 };
 
 const USAGE: &str =
@@ -131,7 +131,8 @@ fn run() -> u8 {
                 .with(
                     ShellTool::new(&Host, &mut ask_shell, RunLimits::from_limits(&limits))
                         .granted(grants.shell),
-                ),
+                )
+                .with(UpdatePlan),
             limits: limits.clone(),
         };
         let model = config.model.as_str();

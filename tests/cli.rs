@@ -596,3 +596,52 @@ fn a_failing_save_is_reported_once_and_the_run_goes_on() {
     );
     assert!(!dir.join("s1.json").exists());
 }
+
+// Planning (plans/m3.md).
+
+/// An `update_plan` call's arguments with these (text, status) steps.
+fn plan(steps: &[(&str, &str)]) -> Value {
+    let steps: Vec<Value> = steps
+        .iter()
+        .map(|(text, status)| json!({"text": text, "status": status}))
+        .collect();
+    json!({ "steps": steps })
+}
+
+#[test]
+fn a_plan_is_offered_and_kept_in_the_session() {
+    let home = TempDir::new("plan-home");
+    let work = TempDir::new("plan-work");
+    let steps = plan(&[("write a", "in_progress"), ("write b", "pending")]);
+
+    let first = FakeModel::start(vec![
+        tool_call("update_plan", steps.clone()),
+        answer("not finished"),
+    ]);
+    let args = ["--session", "s1", "task"];
+    let r = rig_home(Some(&home.0), &work.0, &first.base_url(), &args);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    let offered = first.requests()[0]["tools"].clone();
+    assert!(
+        offered
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "update_plan"),
+        "{offered}"
+    );
+    assert_eq!(tool_results(&first), [json!("plan updated: 0 of 2 done")]);
+    let file = fs::read_to_string(home.0.join(SESSION_FILE)).unwrap();
+    let saved: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(saved["version"], 1);
+
+    let second = FakeModel::start(vec![answer("done")]);
+    let r = rig_home(Some(&home.0), &work.0, &second.base_url(), &args);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    let sent = second.requests()[0]["messages"].clone();
+    assert_eq!(
+        sent[2]["tool_calls"][0]["function"]["arguments"],
+        steps.to_string(),
+        "{sent}"
+    );
+}

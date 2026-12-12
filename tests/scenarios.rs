@@ -17,8 +17,8 @@ use rig::guards::NUDGE;
 use rig::history::{History, TRIMMED_PREFIX};
 use rig::platform::{Host, RunLimits};
 use rig::tools::{
-    Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, WriteBudget,
-    WriteFile,
+    Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, UPDATE_PLAN,
+    UpdatePlan, WriteBudget, WriteFile,
 };
 use serde_json::{Value, json};
 
@@ -101,11 +101,13 @@ fn run_from(
     let (outcome, stats) = {
         let mut agent = Agent {
             client: ModelClient::new(&Host, &config, &limits),
-            tools: Registry::with_file_tools(limits.tool_output).with(ShellTool::new(
-                &Host,
-                &mut confirm,
-                RunLimits::from_limits(&limits),
-            )),
+            tools: Registry::with_file_tools(limits.tool_output)
+                .with(ShellTool::new(
+                    &Host,
+                    &mut confirm,
+                    RunLimits::from_limits(&limits),
+                ))
+                .with(UpdatePlan),
             limits: limits.clone(),
         };
         agent.run(
@@ -200,7 +202,7 @@ fn tool_calls_then_an_answer() {
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read_file", "list_dir", "shell"]);
+    assert_eq!(names, ["read_file", "list_dir", "shell", UPDATE_PLAN]);
     assert_eq!(
         r.events,
         [
@@ -802,4 +804,72 @@ fn a_resumed_run_gets_its_full_step_limit() {
     assert_eq!(r.outcome, Outcome::Answer("done".into()));
     assert_eq!(r.stats.steps, 2);
     assert_eq!(r.requests.len(), 2);
+}
+
+// Planning (plans/m3.md).
+
+/// An `update_plan` call with these (text, status) steps.
+fn plan(steps: &[(&str, &str)]) -> Value {
+    let steps: Vec<Value> = steps
+        .iter()
+        .map(|(text, status)| json!({"text": text, "status": status}))
+        .collect();
+    json!({ "steps": steps })
+}
+
+#[test]
+fn a_refused_plan_goes_back_to_the_model_and_the_run_goes_on() {
+    let r = run(
+        vec![
+            tool_call(UPDATE_PLAN, plan(&[("one", "active")])),
+            tool_call(UPDATE_PLAN, plan(&[("one", "in_progress")])),
+            answer("done"),
+        ],
+        Limits::default(),
+    );
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert_eq!(
+        messages(&r, 1).last().unwrap()["content"],
+        "error: step 1: `status` must be pending, in_progress or done"
+    );
+    assert_eq!(
+        messages(&r, 2).last().unwrap()["content"],
+        "plan updated: 0 of 1 done"
+    );
+}
+
+#[test]
+fn trimming_leaves_the_plan_as_the_model_wrote_it() {
+    let steps = plan(&[("read it all", "in_progress"), ("answer", "pending")]);
+    let long = |c: &str| {
+        tool_call(
+            "shell",
+            json!({"command": format!("printf '{c}%.0s' $(seq 1 3000)")}),
+        )
+    };
+    let r = run(
+        vec![
+            tool_call(UPDATE_PLAN, steps.clone()),
+            long("a"),
+            long("b"),
+            long("c"),
+            answer("done"),
+        ],
+        Limits {
+            history_target: 5_000,
+            keep_results: 1,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(r.outcome, Outcome::Answer("done".into()));
+    assert!(r.stats.trimmed >= 2, "{:?}", r.stats);
+    let last = messages(&r, 4);
+    let sent = last
+        .iter()
+        .find(|m| m["tool_calls"][0]["function"]["name"] == UPDATE_PLAN)
+        .expect("the plan is still in the history");
+    assert_eq!(
+        sent["tool_calls"][0]["function"]["arguments"],
+        steps.to_string()
+    );
 }

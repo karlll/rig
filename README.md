@@ -111,6 +111,10 @@ more of the surrounding text. It edits only UTF-8 text files of at most 512 KiB,
 same working-directory rule as `write_file`, writes the same atomic way, and counts the
 whole new file against the run's 4 MiB.
 
+`update_plan` lets the model write a plan for a longer task and keep it current. The model
+decides when to: rig suggests it for tasks of about five steps or more, and you can ask for
+a plan, or for none, in the task. A plan has at most 20 steps and changes no limit.
+
 ### Running without prompts: `--yes`
 
 `--yes=write` lets `write_file` and `edit_file` change files without asking,

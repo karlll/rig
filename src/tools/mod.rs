@@ -8,6 +8,7 @@
 mod confirm;
 mod files;
 mod paths;
+mod plan;
 mod shell;
 mod write;
 
@@ -17,6 +18,9 @@ pub use confirm::{
 };
 pub use files::{ListDir, ReadFile};
 pub use paths::{MAX_LINKS, Root, Target};
+pub use plan::{
+    MAX_PLAN_STEPS, MAX_STEP_TEXT, Plan, PlanStep, StepStatus, UPDATE_PLAN, UpdatePlan,
+};
 pub use shell::ShellTool;
 pub use write::{EditFile, WriteBudget, WriteFile, write_atomic, write_atomic_path};
 
