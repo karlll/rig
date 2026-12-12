@@ -76,7 +76,9 @@ or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal
 `< /dev/null`), no command runs, and rig says so once. Control characters in what the
 model sends (other than tab and newline) are shown as `?`, so a command cannot move the
 cursor or clear the screen while it is being asked about. Commands are killed after 30 s,
-along with anything they started.
+along with anything they started. When a command has run, one line says how it ended and
+how much the model was told, `rig: [3] shell: exit status: 1 (97 bytes to the model)`; the
+output itself is not shown.
 
 `write_file` creates or replaces a whole file, and asks the same way, with a preview:
 

@@ -16,8 +16,9 @@ use rig::history::History;
 use rig::platform::{Host, RunLimits, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
-    Confirm, Decision, EditFile, Grants, Plan, PlanStep, Policy, Registry, Request, Root,
-    ShellTool, StepStatus, UPDATE_PLAN, UpdatePlan, WriteBudget, WriteFile,
+    CANNOT_ASK, Confirm, DECLINED, Decision, EditFile, Grants, Plan, PlanStep, Policy, Registry,
+    Request, Root, SHELL_TOOL, ShellTool, StepStatus, UPDATE_PLAN, UpdatePlan, WriteBudget,
+    WriteFile,
 };
 
 const USAGE: &str =
@@ -377,6 +378,15 @@ fn print_event(event: Event) {
             name,
             arguments,
         } => eprintln!("rig: [{step}] {name}: {}", show_arguments(arguments)),
+        Event::ToolResult {
+            step,
+            name: SHELL_TOOL,
+            result,
+        } => {
+            if let Some(line) = shell_line(step, result) {
+                eprintln!("{line}");
+            }
+        }
         Event::ToolResult { .. } => {}
         Event::Retry {
             attempt,
@@ -394,6 +404,20 @@ fn print_event(event: Event) {
         // `run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
+}
+
+/// How a shell command ended: the first line of its result, and the size of all of it. The
+/// output itself is only for the model. `None` when the command was not allowed to run,
+/// which the user already knows.
+fn shell_line(step: u32, result: &str) -> Option<String> {
+    if result == DECLINED || result == CANNOT_ASK {
+        return None;
+    }
+    let ended = clean(result.lines().next().unwrap_or_default());
+    Some(format!(
+        "rig: [{step}] {SHELL_TOOL}: {ended} ({} bytes to the model)",
+        result.len()
+    ))
 }
 
 /// The plan in an `update_plan` call's arguments, `None` if the tool will refuse it.
@@ -1072,5 +1096,31 @@ mod tests {
     fn a_plan_the_tool_refuses_is_not_shown_as_one() {
         assert_eq!(parse_plan("{"), None);
         assert_eq!(parse_plan(r#"{"steps": []}"#), None);
+    }
+
+    #[test]
+    fn a_shell_command_shows_how_it_ended() {
+        let ended = "exit status: 1\nstdout: (empty)\nstderr:\nls: no such file";
+        assert_eq!(
+            shell_line(3, ended).unwrap(),
+            format!(
+                "rig: [3] shell: exit status: 1 ({} bytes to the model)",
+                ended.len()
+            )
+        );
+        assert_eq!(
+            shell_line(1, "killed after 30 s\nstdout: (empty)\nstderr: (empty)").unwrap(),
+            "rig: [1] shell: killed after 30 s (49 bytes to the model)"
+        );
+        assert_eq!(
+            shell_line(1, "error: cannot run /bin/sh: gone").unwrap(),
+            "rig: [1] shell: error: cannot run /bin/sh: gone (31 bytes to the model)"
+        );
+    }
+
+    #[test]
+    fn a_command_that_was_not_allowed_shows_nothing() {
+        assert_eq!(shell_line(1, DECLINED), None);
+        assert_eq!(shell_line(1, CANNOT_ASK), None);
     }
 }

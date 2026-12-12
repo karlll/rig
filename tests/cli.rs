@@ -166,6 +166,7 @@ fn shell_without_a_terminal_is_refused_without_a_prompt() {
     assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
     assert_eq!(r.stdout, "done\n");
     assert!(!r.stderr.contains("[y/N]"), "{}", r.stderr);
+    assert!(!r.stderr.contains("to the model"), "{}", r.stderr);
     assert_eq!(
         r.stderr.matches("stdin is not a terminal").count(),
         1,
@@ -181,6 +182,32 @@ fn shell_without_a_terminal_is_refused_without_a_prompt() {
         assert_eq!(last["role"], "tool", "request {i}");
         assert_eq!(last["content"], CANNOT_ASK, "request {i}");
     }
+}
+
+#[test]
+fn a_command_that_ran_shows_how_it_ended_but_not_its_output() {
+    let model = FakeModel::start(vec![
+        tool_call("shell", json!({"command": "echo hi"})),
+        tool_call("shell", json!({"command": "echo oops >&2; exit 3"})),
+        answer("done"),
+    ]);
+    let r = rig(&model.base_url(), &["--yes=shell", "run two commands"]);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stdout, "done\n");
+    let sizes: Vec<usize> = tool_results(&model)
+        .iter()
+        .map(|c| c.as_str().unwrap().len())
+        .collect();
+    assert_eq!(
+        r.stderr,
+        format!(
+            "rig: [1] shell: echo hi\n\
+             rig: [1] shell: exit status: 0 ({} bytes to the model)\n\
+             rig: [2] shell: echo oops >&2; exit 3\n\
+             rig: [2] shell: exit status: 3 ({} bytes to the model)\n",
+            sizes[0], sizes[1]
+        )
+    );
 }
 
 #[test]

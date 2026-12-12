@@ -57,11 +57,11 @@ pub enum Event<'a> {
         name: &'a str,
         arguments: &'a str,
     },
-    /// A tool call finished; its result, as the model sees it, is `bytes` long.
+    /// A tool call finished; `result` is what the model sees.
     ToolResult {
         step: u32,
         name: &'a str,
-        bytes: usize,
+        result: &'a str,
     },
     /// The model call failed and will be tried again after `wait`: a retry (`Transient`)
     /// or a wait for a 429 (`RateLimited`). `attempt` counts the attempts of this call,
@@ -315,7 +315,7 @@ impl Agent<'_> {
                 on_event(Event::ToolResult {
                     step,
                     name,
-                    bytes: result.len(),
+                    result: &result,
                 });
                 if let Err(s) = repetition.observe(name, arguments, &result) {
                     stop = Some(s);

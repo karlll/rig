@@ -10,6 +10,9 @@ use super::{Output, Tool, string_arg};
 use crate::api::ToolSchema;
 use crate::platform::{Platform, RunLimits, RunOutput, SHELL, SHELL_KIND};
 
+/// The tool's name.
+pub const SHELL_TOOL: &str = "shell";
+
 pub struct ShellTool<'a> {
     platform: &'a dyn Platform,
     confirm: &'a mut dyn Confirm,
@@ -43,7 +46,7 @@ impl<'a> ShellTool<'a> {
 
 impl Tool for ShellTool<'_> {
     fn name(&self) -> &'static str {
-        "shell"
+        SHELL_TOOL
     }
 
     fn schema(&self) -> ToolSchema {
@@ -60,7 +63,7 @@ impl Tool for ShellTool<'_> {
             self.limits.max_output,
         );
         ToolSchema::function(
-            "shell",
+            SHELL_TOOL,
             &description,
             serde_json::json!({
                 "type": "object",
