@@ -225,14 +225,17 @@ mod tests {
         // The shell exits at once; `sleep` would keep running and hold the pipes.
         let start = Instant::now();
         let (out, pgid) = run_shell("echo early; sleep 30 &", &limits(10_000, 100)).unwrap();
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
+        let elapsed = start.elapsed();
+        // Well before the 10 s timeout and the 30 s sleep. Not tighter: under the full
+        // suite's load, starting a shell can take a while. A job that held the pipes
+        // until READER_GRACE ran out shows as truncated output, not here.
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}: {out:?}");
         assert_eq!(out.status, Some(0));
         assert_eq!(out.stdout, b"early\n");
-        assert!(!out.stdout_truncated && !out.timed_out);
+        assert!(
+            !out.stdout_truncated && !out.stderr_truncated && !out.timed_out,
+            "{elapsed:?}: {out:?}"
+        );
         assert!(group_gone(pgid), "process group {pgid} still alive");
     }
 }

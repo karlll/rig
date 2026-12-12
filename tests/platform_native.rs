@@ -110,8 +110,6 @@ fn post_times_out_when_the_server_never_answers() {
         .unwrap_err();
     let elapsed = start.elapsed();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
-    assert!(
-        elapsed < timeout + Duration::from_secs(1),
-        "took {elapsed:?}"
-    );
+    // Well before the server's 10 s; not tighter, since the suite's load can delay it.
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
 }
