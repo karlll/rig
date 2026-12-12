@@ -3,7 +3,7 @@ id: "96243e68-7b5a-4bb7-aa55-c02bc4d8588d"
 number: 31
 title: "CLI: show how an approved shell command ended on stderr"
 createdAt: "2026-12-12T16:34:45.500289Z"
-updatedAt: "2026-12-12T16:48:07.317204Z"
+updatedAt: "2026-12-12T17:49:29.089268Z"
 assignees:
 - "Claude Code"
 categories:
@@ -54,12 +54,12 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] `tests/cli.rs`, with `--yes=shell`: `echo hi` prints `exit status: 0`, `exit 3` prints
+- [x] `tests/cli.rs`, with `--yes=shell`: `echo hi` prints `exit status: 0`, `exit 3` prints
       `exit status: 3`, each on one stderr line; stdout holds only the answer.
-- [ ] `tests/cli.rs`: without a terminal and without `--yes`, no such line is printed.
-- [ ] Unit tests for the line: a killed command, a shell that does not start, a declined one.
-- [ ] The standard gates.
-- [ ] Hand check (Karl, waos): approve a command that works and one that fails
+- [x] `tests/cli.rs`: without a terminal and without `--yes`, no such line is printed.
+- [x] Unit tests for the line: a killed command, a shell that does not start, a declined one.
+- [x] The standard gates.
+- [x] Hand check (Karl, waos): approve a command that works and one that fails
       (`ls /nonexistent`); the two lines differ.
 
 ## Examples
@@ -68,3 +68,13 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 rig: run `ls /nonexistent`? [y/N] y
 rig: [3] shell: exit status: 1 (97 bytes to the model)
 ```
+
+## Implementation Notes
+
+- Decision: the recommendation was taken. The line shows how the command ended and the size
+  of the result, not the output.
+- `Event::ToolResult` carries `result: &str` in place of `bytes`. `shell_line` in
+  `src/main.rs` builds the line, and gives none for `DECLINED` and `CANNOT_ASK`.
+- `src/tools/shell.rs` exports the tool's name as `SHELL_TOOL`.
+- `rig.wasm` is 479 505 bytes, of 524 288 allowed.
+- Hand check in waos confirmed by Karl on 2026-12-12.
