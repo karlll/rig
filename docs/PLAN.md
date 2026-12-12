@@ -1,6 +1,6 @@
 # rig: milestone outline
 
-*Last updated: 2026-12-11.*
+*Last updated: 2026-12-12.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still needs.
 Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -81,15 +81,21 @@ tool results, no summarising (D25); one JSON file per session, rewritten after e
 (D26); `$HOME/.local/state/rig/sessions` on both targets (D27); `--session NAME`, opt-in
 (D28).
 
-## M3: planning *(outline)*
+## M3: planning
 
-**Goal.** The agent breaks a task into steps and tracks them, the fourth harness part.
+*Plan: [`plans/m3.md`](plans/m3.md).*
 
-**Scope.** To be designed. Candidates: a plan tool the model writes and updates, or a
-separate planning step before the loop.
+**Goal.** For a task with several parts the model writes a short plan and keeps it current
+while it works; the user sees the progress, and a run that stops early shows what was left.
 
-**Decisions needed.** What planning means in rig; how it interacts with the guards
-(a plan's steps versus the step limit).
+**Scope.** The `update_plan` tool, its display on stderr, and the guard on replies that only
+update the plan.
+
+**Decisions.** Settled on 2026-12-12 and recorded in `architecture.md` § 6: a tool the model
+chooses to use (D29), the plan kept in the history only (D30), no effect on the limits and a
+stop after plan-only replies (D31), limits on a plan (D32), unfinished steps at the answer
+(D33), shown but not approved (D34). Tried on the default model in a
+[spike](spikes/update-plan-tool.md).
 
 ## Later, unscheduled
 
