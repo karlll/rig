@@ -178,7 +178,7 @@ fn run() -> u8 {
             EXIT_ANSWER
         }
         Outcome::Stopped(stop) => {
-            eprintln!("rig: stopped: {stop}");
+            eprintln!("{}", stopped_line(&stop));
             if let StopReason::Api(ApiError::Unreachable { .. }) = stop {
                 eprintln!("{}", unreachable_hint(&config.base_url));
             }
@@ -377,7 +377,7 @@ fn print_event(event: Event) {
             step,
             name,
             arguments,
-        } => eprintln!("rig: [{step}] {name}: {}", show_arguments(arguments)),
+        } => eprintln!("{}", tool_call_line(step, name, arguments)),
         Event::ToolResult {
             step,
             name: SHELL_TOOL,
@@ -393,7 +393,8 @@ fn print_event(event: Event) {
             wait,
             reason,
         } => eprintln!(
-            "rig: model call failed ({reason}); trying again in {} (attempt {attempt})",
+            "rig: model call failed ({}); trying again in {} (attempt {attempt})",
+            clean_line(reason),
             seconds(wait)
         ),
         Event::Trimmed {
@@ -404,6 +405,20 @@ fn print_event(event: Event) {
         // `run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
+}
+
+/// A tool call as one line. The name comes from the model as well: it may be no tool of ours.
+fn tool_call_line(step: u32, name: &str, arguments: &str) -> String {
+    format!(
+        "rig: [{step}] {}: {}",
+        clean_line(name),
+        show_arguments(arguments)
+    )
+}
+
+/// Why the run stopped. The reason can hold the model's tool name or the server's error text.
+fn stopped_line(stop: &StopReason) -> String {
+    format!("rig: stopped: {}", clean_line(&stop.to_string()))
 }
 
 /// How a shell command ended: the first line of its result, and the size of all of it. The
@@ -464,8 +479,8 @@ fn plan_step_line(step: &PlanStep) -> String {
 }
 
 /// A tool call's arguments on one line: a string `path` argument alone (the file tools),
-/// else the value alone when there is one string argument (`ls -la`), else the JSON; cut
-/// at `SHOWN_ARGUMENTS` bytes.
+/// else the value alone when there is one string argument (`ls -la`), else the JSON; without
+/// control characters, cut at `SHOWN_ARGUMENTS` bytes.
 fn show_arguments(arguments: &str) -> String {
     let single = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
         .ok()
@@ -475,9 +490,7 @@ fn show_arguments(arguments: &str) -> String {
             None if m.len() == 1 => m.into_iter().next()?.1.as_str().map(str::to_owned),
             None => None,
         });
-    let mut text = single
-        .unwrap_or_else(|| arguments.trim().to_owned())
-        .replace(['\n', '\r'], " ");
+    let mut text = clean_line(single.as_deref().unwrap_or(arguments.trim()));
     if text.len() > SHOWN_ARGUMENTS {
         text.truncate(text.floor_char_boundary(SHOWN_ARGUMENTS));
         text.push('…');
@@ -648,6 +661,12 @@ fn clean(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `clean`, and on one line: line breaks become spaces, so the text cannot pass for a line
+/// of rig's own.
+fn clean_line(s: &str) -> String {
+    clean(&s.replace(['\n', '\r'], " "))
 }
 
 /// `n` with its digits grouped in threes by spaces: `1 234 567`.
@@ -1096,6 +1115,43 @@ mod tests {
     fn a_plan_the_tool_refuses_is_not_shown_as_one() {
         assert_eq!(parse_plan("{"), None);
         assert_eq!(parse_plan(r#"{"steps": []}"#), None);
+    }
+
+    #[test]
+    fn a_tool_call_is_one_line_without_control_characters() {
+        assert_eq!(show_arguments(r#"{"path":"a\u001b[2Jb"}"#), "a?[2Jb");
+        assert_eq!(show_arguments(r#"{"command":"x\ty"}"#), "x\ty");
+        // Not JSON, so nothing has escaped it.
+        assert_eq!(show_arguments("{\u{1b}[2J"), "{?[2J");
+        assert_eq!(
+            tool_call_line(1, "read_file", r#"{"path":"\u001b[2J\u001b[Hnotes"}"#),
+            "rig: [1] read_file: ?[2J?[Hnotes"
+        );
+        assert_eq!(
+            tool_call_line(2, "x\u{1b}[1A\r\nrig: y", "{}"),
+            "rig: [2] x?[1A  rig: y: {}"
+        );
+    }
+
+    #[test]
+    fn a_stop_is_one_line_without_control_characters() {
+        let repetition = StopReason::Repetition {
+            tool: "x\u{1b}[2J\ny".to_owned(),
+            count: 3,
+        };
+        assert_eq!(
+            stopped_line(&repetition),
+            "rig: stopped: repetition: the same x?[2J y call gave the same result 3 times"
+        );
+        let api = StopReason::Api(ApiError::Fatal {
+            status: 400,
+            code: None,
+            message: "bad\u{1b}[1A".to_owned(),
+        });
+        assert_eq!(
+            stopped_line(&api),
+            "rig: stopped: model API error: 400: bad?[1A"
+        );
     }
 
     #[test]

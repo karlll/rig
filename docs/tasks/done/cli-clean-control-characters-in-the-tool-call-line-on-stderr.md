@@ -3,8 +3,9 @@ id: "428a4b40-367b-4e4f-adb2-f1a2336d15b4"
 number: 20
 title: "CLI: clean control characters in the tool-call line on stderr"
 createdAt: "2026-12-09T17:53:45.212114Z"
-updatedAt: "2026-12-09T17:53:45.212114Z"
-assignees: []
+updatedAt: "2026-12-12T17:50:44.582394Z"
+assignees:
+- "Claude Code"
 categories:
 - "standalone"
 - "cli"
@@ -43,14 +44,17 @@ newline replacement, so `\n` and `\r` keep becoming spaces and everything else b
 
 - `src/main.rs`: `show_arguments` returns cleaned text; the tool name in `print_event`'s
   tool-call line is cleaned as well.
+- Added 2026-12-12, same fault found while working: the stop line (a repetition names the
+  model's tool; an API error holds the server's text) and the retry line's reason are
+  cleaned too.
 - Out of scope: the answer on stdout (it is the model's output, meant to be piped as is);
   tool results (not printed).
 
 ## Acceptance Criteria
 
-- [ ] Unit test: `show_arguments(r#"{"path":"a\u001b[2Jb"}"#)` is `a?[2Jb`;
+- [x] Unit test: `show_arguments(r#"{"path":"a\u001b[2Jb"}"#)` is `a?[2Jb`;
       `{"command":"x\ty"}` keeps the tab; `{"path":"a\nb"}` is still `a b`.
-- [ ] Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D
+- [x] Standard gates: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D
       warnings`, `cargo fmt --check`, `cargo waos`, `scripts/check-waos-imports.sh`,
       `cargo waos-clippy`.
 
@@ -58,3 +62,14 @@ newline replacement, so `\n` and `\r` keep becoming spaces and everything else b
 
 Before: a model calling `read_file` with path `"\u001b[2J\u001b[Hnotes"` clears the
 terminal when rig logs the call. After: the line reads `rig: [1] read_file: ?[2J?[Hnotes`.
+
+## Implementation Notes
+
+- `clean_line` in `src/main.rs` is `clean` after line breaks become spaces. `clean` alone
+  keeps newlines, so a tool name holding one could have passed for a line of rig's own.
+- The Context is wrong on one point: the JSON fallback was not always safe. Arguments that
+  are not valid JSON are shown as they came, so an escape sequence in them got through. They
+  are cleaned now.
+- `tool_call_line` and `stopped_line` hold the two lines, with unit tests. The retry line's
+  reason has no test of its own.
+- `rig.wasm` is 479 948 bytes, of 524 288 allowed.

@@ -64,7 +64,8 @@ rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=K
 
 The answer goes to stdout and nothing else does. stderr gets one line per tool call
 (`rig: [2] read_file: Cargo.toml`), retries, plan updates (see
-`update_plan` below), the stop reason, and the `--stats` line.
+`update_plan` below), the stop reason, and the `--stats` line. Control characters in text
+from the model or the server are shown as `?` in these lines.
 
 The conversation is kept under 512 KiB. Once it passes 256 KiB, rig replaces the oldest
 tool results with a short stub naming their size, keeping the last six whole, and says
