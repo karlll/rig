@@ -8,10 +8,11 @@ valet proxy, so it never holds a provider key.
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
 
-**Status:** M3 done — six tools (`read_file`, `list_dir`,
+**Status:** M4 done — six tools (`read_file`, `list_dir`,
 `write_file`, `edit_file`, `shell`, and `update_plan` for longer tasks), every guard in place, `--yes` for runs without
-prompts, old tool results trimmed so long runs fit, and `--session` to continue a
-conversation in the next run. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
+prompts, old tool results trimmed so long runs fit, `--session` to continue a
+conversation in the next run, and `rig` without a task for several tasks in one
+conversation. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Building
@@ -151,7 +152,8 @@ rig> and how long is it?
 
 - **Ctrl-C** at the prompt drops the line. During a task, or at a y/N question, it stops the
   task (`rig: stopped: interrupted`) and the prompt returns: a running command is killed, and
-  a model call is abandoned, though the model may still finish it and bill for it. A second
+  a model call is abandoned, though the model may still finish it and bill for it, and it
+  keeps 0.5 to 1 MiB of memory until it ends (on macOS, two minutes at most). A second
   Ctrl-C while rig is still stopping ends rig. (In `rig "task"`, Ctrl-C ends rig.)
 - **Ctrl-D** at an empty prompt leaves, with exit code 0, whatever became of the tasks.
 - **A paste** of several lines is one task. If its last line has no line break, rig waits for
@@ -227,7 +229,8 @@ target/release/rig "Which Rust toolchain does this project use?"
 
 1. Build `rig.wasm` (above) and open waos.
 2. Drop `rig.wasm` on the page, or use **Upload files…** in the gear menu. It lands in
-   `/home/uploads/`.
+   `/home/uploads/`. If a `rig.wasm` is already there, the new one is named `rig (1).wasm`:
+   remove the old one first, or step 3 installs it again.
 3. Install it; `/home/.local/bin` is first on `PATH` and survives reloads:
    ```sh
    mkdir -p /home/.local/bin

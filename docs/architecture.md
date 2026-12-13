@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: M0 to M3. Last updated: 2026-12-12.*
+*Covers: M0 to M4. Last updated: 2026-12-13.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -31,7 +31,7 @@ guards exist before anything that makes a run longer or more expensive.
 | Part | What it is | In rig | Milestone |
 |---|---|---|---|
 | **Model** | The LLM that reasons and chooses the next action | An OpenAI-compatible chat-completions client behind the `Platform` trait, reached through valet | M0 |
-| **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit; above a target, old tool results are trimmed to a stub (D25). With `--session NAME` it is saved to a file after every step and the next run continues it (D26–D28) | M0 (bounded history), M2 (trimming, sessions) |
+| **Memory** | What the model sees of the run so far | The conversation history: user, assistant and tool messages, held in memory with a size limit; above a target, old tool results are trimmed to a stub (D25). With `--session NAME` it is saved to a file after every step and the next run continues it (D26–D28). In the interactive mode one history holds all the tasks (D36, § 3.3) | M0 (bounded history), M2 (trimming, sessions) |
 | **Tools** | Actions the harness carries out for the model | A registry of tools, each with a JSON schema the model sees and a function the harness runs | M0 (`read_file`, `list_dir`, `shell`), M1 (`write_file`, `edit_file`), M3 (`update_plan`) |
 | **Planning** | Breaking a task into steps and tracking them | A tool, `update_plan`, that the model may use to write its plan and keep it current; the plan lives in the history and changes no limit. Each update, and what is left when a run ends, is shown on stderr (D29–D34) | M3 |
 
@@ -148,6 +148,27 @@ pub enum StopReason {
 }
 ```
 
+### 3.3 Several tasks: the interactive mode
+
+`rig` without a task, on a terminal, prompts for one task after another (D35). The loop of
+§ 3.1 does not change: `src/interactive.rs` reads a task, calls `Agent::run` on the history
+the tasks before it left, and prompts again, whether the task ended in an answer or a stop
+(D37).
+
+- **Limits.** Every run makes its guards anew, and the write budget starts over. Only the
+  history carries on. After a `HistoryLimit` stop no further task is run, since each attempt
+  would add its text to the history (D44).
+- **The interrupt** (`src/interrupt.rs`) is a flag. The first Ctrl-C raises it and restores
+  the signal's default action, so a second one ends rig even if rig hangs (D41). It is set up
+  again before each prompt. `rig "task"` never installs the handler.
+- **Waiting.** The main thread never waits in one piece. A model call runs on a thread of its
+  own (`wait_for`), while the main thread looks for the result, the flag and the timeout at
+  least every 20 ms. An interrupted call is abandoned, not cancelled: its thread keeps 0.5
+  to 1 MiB until the call ends (on macOS at most `call_timeout`, 120 s).
+- **Reading the terminal** (`src/platform/terminal.rs`) goes past `io::stdin()`, whose buffer
+  would hide what has been typed. Lines that arrive together are one task (D43), and
+  everything typed before a y/N question is discarded (D42), in `rig "task"` too.
+
 ## 4. Talking to the model: valet
 
 rig sends OpenAI-style chat-completion requests to valet (D2). valet's own documents are
@@ -201,6 +222,7 @@ src/
   lib.rs             # the modules below, public so the tests can use them
   config.rs          # Config (RIG_* variables), Limits and their defaults
   api.rs             # chat-completion types; ApiError and its classification
+  interrupt.rs       # Interrupt: the flag Ctrl-C raises (D41)
   client.rs          # ModelClient: one model call with deadline, body cap, retries, 429 waits
   history.rs         # History: the messages and their serialized size; trim (D25)
   guards.rs          # Budget (steps, tokens, time, history), Repetition, Stall, PlanOnly
@@ -215,7 +237,7 @@ src/
     shell.rs         # shell
     write.rs         # write_file, edit_file; WriteBudget, write_atomic and write_atomic_path
   platform/
-    mod.rs           # trait Platform, its types, supervise (timeouts, capped readers), the cfg switch
+    mod.rs           # trait Platform, its types, CTRL_C, catch_interrupt, pause and wait_for (waits an interrupt can end), supervise (timeouts, capped readers), the cfg switch
     terminal.rs      # the Keyboard trait; read_task (a paste is one task, D43), read_answer (earlier input is discarded, D42)
     native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage), the terminal (poll, tcflush, termios)
     waos_impl.rs     # waos: waos::net, waos::Command, waos::signal, waos::tty
@@ -226,6 +248,7 @@ tests/
   real_model.rs      # #[ignore]: one run against real valet
 scripts/
   check-waos-imports.sh
+  check-waos-size.sh # rig.wasm within D24's 512 KiB
 ```
 
 ## 6. Decisions

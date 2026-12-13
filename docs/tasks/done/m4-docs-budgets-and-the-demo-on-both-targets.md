@@ -3,8 +3,9 @@ id: "78a36404-93ca-4a04-9dab-ac667f09ec75"
 number: 36
 title: "M4: Docs, budgets and the demo on both targets"
 createdAt: "2026-12-13T13:16:18.655384Z"
-updatedAt: "2026-12-13T13:16:18.655384Z"
-assignees: []
+updatedAt: "2026-12-13T16:19:52.352526Z"
+assignees:
+- "Claude Code"
 categories:
 - "m4"
 - "docs"
@@ -35,8 +36,8 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Peak memory at most 8 MiB on both targets; `rig.wasm` at most 512 KiB.
-- [ ] Hand check (Karl): the demo below, in waos and on macOS.
+- [x] Peak memory at most 8 MiB on both targets; `rig.wasm` at most 512 KiB.
+- [x] Hand check (Karl): the demo below, in waos and on macOS.
 
 ## Examples
 
@@ -49,3 +50,9 @@ Demo (exit check), in a small project directory:
   5. `y` typed ahead without Enter, then Enter alone at the question: the command is refused.
   6. A paste of three lines without a last line break, then Enter, is one task.
   7. Ctrl-D: the shell's prompt is back and shows what is typed.
+
+## Implementation notes
+
+- Peak memory, two tasks in one process: macOS 6.1 / 6.3 MiB, with three interrupted model calls between them 7.1 / 7.5; waos 7.5 with the interrupts. `rig.wasm` 489 315 bytes.
+- Demo: all seven steps passed, in waos by Karl, on macOS run by the agent at Karl's request. The real-model test passed.
+- Found: interrupted model calls add up in memory, #38. Details in the Log of `docs/plans/m4.md`.

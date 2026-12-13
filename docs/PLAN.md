@@ -1,6 +1,6 @@
 # rig: milestone outline
 
-*Last updated: 2026-12-12.*
+*Last updated: 2026-12-13.*
 
 The milestones in outline: goal, scope, exit criteria, and the decisions each still needs.
 Each milestone gets a detailed plan in `plans/mN.md` (from
@@ -99,6 +99,8 @@ stop after plan-only replies (D31), limits on a plan (D32), unfinished steps at 
 
 ## M4: an interactive mode
 
+*Done 2026-12-13: [`plans/m4.md`](plans/m4.md).*
+
 **Goal.** `rig` without a task takes one task after another in the same conversation (R14),
 and every task still ends in an answer or a stated stop.
 
@@ -139,8 +141,8 @@ not in it, but its design leaves room for them (D40).
     choice (D47). Nothing is known yet about how good it is: a spike is card #111 on waos's
     board.
   - **Estimate.** A small milestone with a spike on `noline` first. Some 300 to 600 lines if
-    written from scratch. Binary size needs watching: about 44 KiB of D24's budget were left
-    before M4.
+    written from scratch. Binary size needs watching: 34 973 bytes of D24's budget are left
+    after M4.
 - Stripping the function names from `rig.wasm`, an option if D24's 512 KiB gets tight. Measured
   on 2026-12-13, after #35: 399 039 bytes instead of 489 315. `strip = true` in the release
   profile should do it. The cost: stack traces in waos show function numbers, not names.
