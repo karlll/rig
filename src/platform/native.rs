@@ -1,12 +1,14 @@
 //! macOS: HTTP through `ureq`, shell commands through `std::process` and `libc::kill`.
 
 use std::io;
+use std::os::fd::RawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use std::thread;
 use std::time::Duration;
 
+use super::terminal::{self, Keyboard};
 use super::{
     CTRL_C, HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise,
     wait_for,
@@ -61,6 +63,78 @@ pub fn catch_interrupt() -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// The terminal on an fd, normally stdin.
+pub struct Terminal<'a> {
+    fd: RawFd,
+    stop: &'a Interrupt,
+}
+
+impl<'a> Terminal<'a> {
+    /// `stop` is what Ctrl-C raises, if anything does.
+    pub fn stdin(stop: &'a Interrupt) -> Terminal<'a> {
+        Terminal { fd: 0, stop }
+    }
+}
+
+/// The result of a libc call that returns -1 on an error.
+fn check(r: libc::c_int) -> io::Result<()> {
+    if r == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn attributes(fd: RawFd) -> io::Result<libc::termios> {
+    // SAFETY: `termios` is plain data, and `tcgetattr` only writes into it.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        check(libc::tcgetattr(fd, &mut t))?;
+        Ok(t)
+    }
+}
+
+fn set_attributes(fd: RawFd, t: &libc::termios) -> io::Result<()> {
+    // SAFETY: `t` is a live termios, only read.
+    check(unsafe { libc::tcsetattr(fd, libc::TCSANOW, t) })
+}
+
+impl Keyboard for Terminal<'_> {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        terminal::read_line(self.fd, self.stop)
+    }
+
+    fn ready(&mut self, wait: Duration) -> bool {
+        let mut p = libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(wait.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `p` is one live pollfd.
+        let n = unsafe { libc::poll(&mut p, 1, ms) };
+        n > 0 || self.stop.is_raised()
+    }
+
+    fn take_partial(&mut self) -> io::Result<Vec<u8>> {
+        // Leaving canonical mode releases the half-typed line as readable bytes.
+        let old = attributes(self.fd)?;
+        let mut raw = old;
+        raw.c_lflag &= !libc::ICANON;
+        raw.c_cc[libc::VMIN] = 0;
+        raw.c_cc[libc::VTIME] = 0;
+        set_attributes(self.fd, &raw)?;
+        let taken = terminal::drain(self.fd);
+        set_attributes(self.fd, &old)?;
+        Ok(taken?.0)
+    }
+
+    fn discard(&mut self) -> io::Result<()> {
+        // SAFETY: no memory is involved.
+        check(unsafe { libc::tcflush(self.fd, libc::TCIFLUSH) })
     }
 }
 
@@ -189,8 +263,84 @@ fn to_io(e: ureq::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use super::super::terminal::{Answer, Input, read_answer, read_task};
     use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::ptr::null_mut;
     use std::time::{Duration, Instant};
+
+    /// A pseudo-terminal: the side that types, and the side that rig reads.
+    fn pty() -> (File, File) {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: both fds are written by `openpty` and owned by nobody else.
+        unsafe {
+            let r = libc::openpty(&mut master, &mut slave, null_mut(), null_mut(), null_mut());
+            assert_eq!(r, 0, "{}", io::Error::last_os_error());
+            (File::from_raw_fd(master), File::from_raw_fd(slave))
+        }
+    }
+
+    /// The terminal's settings, comparable. Without `PENDIN`, which is not a setting: the
+    /// kernel raises it when canonical mode comes back, and the next read clears it.
+    fn settings(tty: &File) -> (u64, u64, u64, u64, [u8; libc::NCCS]) {
+        let t = attributes(tty.as_raw_fd()).unwrap();
+        let lflag = t.c_lflag & !libc::PENDIN;
+        (t.c_iflag, t.c_oflag, t.c_cflag, lflag, t.c_cc)
+    }
+
+    #[test]
+    fn a_paste_in_a_real_terminal_is_one_task_and_the_settings_stay() {
+        let (mut keys, tty) = pty();
+        let before = settings(&tty);
+        let stop = Interrupt::new();
+        let mut k = Terminal {
+            fd: tty.as_raw_fd(),
+            stop: &stop,
+        };
+        keys.write_all(b"one\ntwo\nthr").unwrap();
+        let typing = thread::spawn(move || {
+            // Long after the 50 ms that end a paste.
+            thread::sleep(Duration::from_millis(300));
+            keys.write_all(b"ee\n").unwrap();
+            keys
+        });
+        assert_eq!(
+            read_task(&mut k, 100).unwrap(),
+            Input::Task("one\ntwo\nthree".into())
+        );
+        assert_eq!(settings(&tty), before);
+
+        // The terminal still reads line by line, and Ctrl-D is still the end.
+        let mut keys = typing.join().unwrap();
+        keys.write_all(b"next\n").unwrap();
+        assert_eq!(read_task(&mut k, 100).unwrap(), Input::Task("next".into()));
+        keys.write_all(b"\x04").unwrap();
+        assert_eq!(read_task(&mut k, 100).unwrap(), Input::End);
+        assert_eq!(settings(&tty), before);
+    }
+
+    #[test]
+    fn input_before_the_question_is_gone_and_a_raised_flag_ends_the_read() {
+        let (mut keys, tty) = pty();
+        let before = settings(&tty);
+        let stop = Interrupt::new();
+        let mut k = Terminal {
+            fd: tty.as_raw_fd(),
+            stop: &stop,
+        };
+        keys.write_all(b"y\ny").unwrap();
+        let answer = read_answer(&mut k, || keys.write_all(b"\n").unwrap());
+        assert_eq!(answer.unwrap(), Answer::No);
+        let answer = read_answer(&mut k, || keys.write_all(b"y\n").unwrap());
+        assert_eq!(answer.unwrap(), Answer::Yes);
+        assert_eq!(settings(&tty), before);
+
+        stop.raise();
+        assert_eq!(read_answer(&mut k, || ()).unwrap(), Answer::Interrupted);
+        assert_eq!(read_task(&mut k, 100).unwrap(), Input::Interrupted);
+    }
 
     fn limits(timeout_ms: u64, max_output: usize) -> RunLimits {
         RunLimits {

@@ -4,7 +4,7 @@
 //! (plans/m0.md, "Output and exit codes").
 
 use std::cell::RefCell;
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -13,7 +13,8 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::history::History;
-use rig::platform::{CTRL_C, Host, RunLimits, peak_memory};
+use rig::platform::terminal::{Answer, read_answer};
+use rig::platform::{CTRL_C, Host, RunLimits, Terminal, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
     CANNOT_ASK, Confirm, DECLINED, Decision, EditFile, Grants, Plan, PlanStep, Policy, Registry,
@@ -51,8 +52,6 @@ const EXIT_API: u8 = 4;
 
 /// How much of a tool call's arguments goes on its stderr line.
 const SHOWN_ARGUMENTS: usize = 200;
-/// The longest answer line read at a y/n prompt.
-const MAX_ANSWER_LINE: u64 = 1024;
 
 fn main() -> ExitCode {
     #[cfg(target_os = "wasi")]
@@ -577,20 +576,29 @@ impl Confirm for TerminalConfirm {
             }
             return Decision::CannotAsk;
         }
-        eprint!("{}", render(request));
-        let _ = io::stderr().flush();
-        let mut line = String::new();
-        // One line, bounded; end of input or an error is a no.
-        match io::stdin()
-            .lock()
-            .take(MAX_ANSWER_LINE)
-            .read_line(&mut line)
-        {
-            Ok(0) | Err(_) => {
-                eprintln!();
-                Decision::No
-            }
-            Ok(_) => Decision::from(is_yes(&line)),
+        decision(read_answer(&mut Terminal::stdin(&CTRL_C), || {
+            eprint!("{}", render(request));
+            let _ = io::stderr().flush();
+        }))
+    }
+}
+
+/// What the answer means. Without a line typed, the question's own line is ended first.
+fn decision(answer: io::Result<Answer>) -> Decision {
+    match answer {
+        Ok(Answer::Yes) => Decision::Yes,
+        Ok(Answer::No) => Decision::No,
+        Ok(Answer::End) => {
+            eprintln!();
+            Decision::No
+        }
+        Ok(Answer::Interrupted) => {
+            eprintln!();
+            Decision::Interrupted
+        }
+        Err(e) => {
+            eprintln!("\nrig: cannot read an answer, so it is a no: {e}");
+            Decision::No
         }
     }
 }
@@ -689,11 +697,6 @@ fn group(n: u64) -> String {
         out.push(d);
     }
     out
-}
-
-/// `y` or `yes`, in any case, with surrounding blanks.
-fn is_yes(line: &str) -> bool {
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 #[cfg(test)]
@@ -886,13 +889,12 @@ mod tests {
     }
 
     #[test]
-    fn yes_answers() {
-        for y in ["y\n", "Y\n", "yes\n", " YES \r\n"] {
-            assert!(is_yes(y), "{y:?}");
-        }
-        for n in ["\n", "n\n", "no\n", "yy\n", "sure\n", ""] {
-            assert!(!is_yes(n), "{n:?}");
-        }
+    fn only_a_yes_is_a_yes() {
+        assert_eq!(decision(Ok(Answer::Yes)), Decision::Yes);
+        assert_eq!(decision(Ok(Answer::No)), Decision::No);
+        assert_eq!(decision(Ok(Answer::End)), Decision::No);
+        assert_eq!(decision(Ok(Answer::Interrupted)), Decision::Interrupted);
+        assert_eq!(decision(Err(io::Error::other("x"))), Decision::No);
     }
 
     #[test]

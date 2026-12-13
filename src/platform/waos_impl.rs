@@ -7,9 +7,11 @@ use std::io;
 use std::time::Duration;
 
 use waos::net::HttpRequest;
+use waos::poll::{Interest, PollFd, poll};
 use waos::signal::{self, SigFlags, SigSet, Signal};
-use waos::{Command, Stdio};
+use waos::{Command, Stdio, tty};
 
+use super::terminal::{self, Keyboard};
 use super::{
     CTRL_C, HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise,
     wait_for,
@@ -32,7 +34,7 @@ pub fn peak_memory() -> Option<u64> {
 /// `thread::sleep`: wasi-libc reports an interrupted sleep as `ENOTSUP`, on which `std`
 /// panics (docs/spikes/interactive-terminal.md).
 pub(super) fn nap(d: Duration) {
-    let _ = waos::poll::poll(&mut [], Some(d));
+    let _ = poll(&mut [], Some(d));
 }
 
 fn on_interrupt(_: Signal) {
@@ -49,6 +51,57 @@ pub fn catch_interrupt() -> io::Result<()> {
         SigFlags::RESETHAND,
         SigSet::EMPTY,
     )
+}
+
+/// The terminal on stdin.
+pub struct Terminal<'a> {
+    stop: &'a Interrupt,
+}
+
+impl<'a> Terminal<'a> {
+    /// `stop` is what Ctrl-C raises, if anything does.
+    pub fn stdin(stop: &'a Interrupt) -> Terminal<'a> {
+        Terminal { stop }
+    }
+
+    /// Everything typed so far, the half-typed line too, and whether that was all: leaving
+    /// canonical mode releases that line as readable bytes.
+    fn take_all(&mut self) -> io::Result<(Vec<u8>, bool)> {
+        /// `ICANON` in `Termios::lflag`.
+        const ICANON: u32 = 0x2;
+        let old = tty::attributes(0)?;
+        let mut raw = old;
+        raw.lflag &= !ICANON;
+        raw.vmin = 0;
+        raw.vtime = 0;
+        tty::set_attributes(0, &raw)?;
+        let taken = terminal::drain(0);
+        tty::set_attributes(0, &old)?;
+        taken
+    }
+}
+
+impl Keyboard for Terminal<'_> {
+    fn read(&mut self) -> io::Result<Vec<u8>> {
+        terminal::read_line(0, self.stop)
+    }
+
+    fn ready(&mut self, wait: Duration) -> bool {
+        let n = poll(&mut [PollFd::new(0, Interest::Read)], Some(wait));
+        n.is_ok_and(|n| n > 0) || self.stop.is_raised()
+    }
+
+    fn take_partial(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.take_all()?.0)
+    }
+
+    /// waos has no `tcflush`.
+    fn discard(&mut self) -> io::Result<()> {
+        match self.take_all()? {
+            (_, true) => Ok(()),
+            (_, false) => Err(io::Error::other("more input than the terminal can hold")),
+        }
+    }
 }
 
 pub struct Waos;

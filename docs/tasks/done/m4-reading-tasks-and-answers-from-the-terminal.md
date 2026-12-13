@@ -3,8 +3,9 @@ id: "53b9bd7a-ec28-47f9-8632-7ebc9d5e312d"
 number: 34
 title: "M4: Reading tasks and answers from the terminal"
 createdAt: "2026-12-13T13:16:18.471824Z"
-updatedAt: "2026-12-13T13:16:18.471824Z"
-assignees: []
+updatedAt: "2026-12-13T13:41:25.245304Z"
+assignees:
+- "Claude Code"
 categories:
 - "m4"
 - "platform"
@@ -33,11 +34,20 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] Unit tests with a fake `Keyboard`: one line; a paste with and without a last line break;
+- [x] Unit tests with a fake `Keyboard`: one line; a paste with and without a last line break;
       an empty line; too long; the end of input; an interrupt; a failed `discard` is a no.
-- [ ] `tests/interactive.rs`, `rig "task"` in a pseudo-terminal: `y` with Enter and then `y`
+- [x] `tests/interactive.rs`, `rig "task"` in a pseudo-terminal: `y` with Enter and then `y`
       without Enter, both typed before the question, followed by Enter alone after it: the
       command is not run. `y` and Enter after the question: it is run.
-- [ ] The terminal's settings are the same before and after.
-- [ ] The standard gates.
-- [ ] Hand check (Karl, waos): the same two cases with `rig "task"`.
+- [x] The terminal's settings are the same before and after.
+- [x] The standard gates.
+- [x] Hand check (Karl, waos): the same two cases with `rig "task"`.
+
+## Implementation Notes
+
+- `src/platform/terminal.rs`: `Keyboard`, `read_task`, `read_answer`, and what both targets share (`read_line`, `drain`). `Terminal` in `native.rs` and `waos_impl.rs` is the `Keyboard` of each target.
+- `Terminal::stdin` takes the `&Interrupt`, so a Ctrl-C just before a read is not missed; `ready` also says yes then.
+- A failed `discard` is an error from `read_answer`; the question is not asked, and `main.rs` prints the error and takes it for a no.
+- `tests/interactive.rs` has the pseudo-terminal helpers T4 can use.
+- `Limits::max_task` is left for T4 (#35), where it is used.
+- Hand check in waos passed by Karl, 2026-12-13.

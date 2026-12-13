@@ -73,10 +73,11 @@ so: `rig: trimmed 3 old tool results (268114 → 251002 history bytes)`. The mod
 read a file again if it needs it.
 
 Before each shell command rig asks on the terminal: `rig: run `ls -la`? [y/N]`. Only `y`
-or `yes` runs it; a refusal goes back to the model. When stdin is not a terminal (a pipe,
-`< /dev/null`), no command runs, and rig says so once. Control characters in what the
-model sends (other than tab and newline) are shown as `?`, so a command cannot move the
-cursor or clear the screen while it is being asked about. Commands are killed after 30 s,
+or `yes` runs it; a refusal goes back to the model. What was typed or pasted before a
+question is discarded, a half-typed line too, so only what is typed after it can answer.
+When stdin is not a terminal (a pipe, `< /dev/null`), no command runs, and rig says so
+once. Control characters in what the model sends (other than tab and newline) are shown as
+`?`, so a command cannot move the cursor or clear the screen while it is being asked about. Commands are killed after 30 s,
 along with anything they started. When a command has run, one line says how it ended and
 how much the model was told, `rig: [3] shell: exit status: 1 (97 bytes to the model)`; the
 output itself is not shown.

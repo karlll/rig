@@ -214,11 +214,13 @@ src/
     write.rs         # write_file, edit_file; WriteBudget, write_atomic and write_atomic_path
   platform/
     mod.rs           # trait Platform, its types, supervise (timeouts, capped readers), the cfg switch
-    native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage)
-    waos_impl.rs     # waos: waos::net, waos::Command, waos::signal
+    terminal.rs      # the Keyboard trait; read_task (a paste is one task, D43), read_answer (earlier input is discarded, D42)
+    native.rs        # macOS: ureq, std::process + libc (waitid, kill, getrusage), the terminal (poll, tcflush, termios)
+    waos_impl.rs     # waos: waos::net, waos::Command, waos::signal, waos::tty
 tests/
   common/mod.rs      # FakeModel: a scripted chat-completions server on 127.0.0.1
   client.rs scenarios.rs cli.rs platform_native.rs fake_model.rs
+  interactive.rs     # rig in a pseudo-terminal (macOS)
   real_model.rs      # #[ignore]: one run against real valet
 scripts/
   check-waos-imports.sh

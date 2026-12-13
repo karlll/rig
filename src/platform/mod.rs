@@ -299,19 +299,21 @@ pub(crate) fn read_capped(r: impl io::Read, max: usize) -> io::Result<(Vec<u8>, 
     Ok((buf, truncated))
 }
 
+pub mod terminal;
+
 #[cfg(not(target_os = "wasi"))]
 mod native;
 #[cfg(not(target_os = "wasi"))]
 use native::nap;
 #[cfg(not(target_os = "wasi"))]
-pub use native::{Native as Host, SHELL, SHELL_KIND, catch_interrupt, peak_memory};
+pub use native::{Native as Host, SHELL, SHELL_KIND, Terminal, catch_interrupt, peak_memory};
 
 #[cfg(target_os = "wasi")]
 mod waos_impl;
 #[cfg(target_os = "wasi")]
 use waos_impl::nap;
 #[cfg(target_os = "wasi")]
-pub use waos_impl::{SHELL, SHELL_KIND, Waos as Host, catch_interrupt, peak_memory};
+pub use waos_impl::{SHELL, SHELL_KIND, Terminal, Waos as Host, catch_interrupt, peak_memory};
 
 #[cfg(test)]
 mod tests {
