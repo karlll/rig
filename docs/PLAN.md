@@ -135,8 +135,9 @@ not in it, but its design leaves room for them (D40).
     marking pastes (bracketed paste); and giving the terminal back in order after every way
     out, Ctrl-C and a panic included.
   - **What exists** (tried on 2026-12-13, only whether it builds for waos): `rustyline`,
-    `reedline` and `crossterm` do not; `noline`, a small `no_std` editor, does. Whether it is
-    good enough is not known.
+    `reedline` and `crossterm` do not; `noline`, a small `no_std` editor, does, and is the
+    choice (D47). Nothing is known yet about how good it is: a spike is card #111 on waos's
+    board.
   - **Estimate.** A small milestone with a spike on `noline` first. Some 300 to 600 lines if
     written from scratch. Binary size needs watching: about 44 KiB of D24's budget were left
     before M4.

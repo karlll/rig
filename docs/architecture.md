@@ -273,3 +273,4 @@ in the same commit.
 | D44 | A full conversation | rig says so and suggests starting again. No `/commands`. 2026-12-13, Karl | — |
 | D45 | Control characters in answers | Shown as `?` when the interactive mode prints to a terminal, colours included. Otherwise the answer is written as it came. 2026-12-13, Karl | — |
 | D46 | Long input lines | The terminal's own limit stands (1 023 bytes a line on macOS, 4 095 in waos) and is documented. Lifting it needs a line editor, described in `PLAN.md` under "Later". 2026-12-13, Karl | A line editor in M4 |
+| D47 | The later line editor | `noline`, when the editor is built (not in M4), after a spike on what it lacks. 2026-12-13, Karl | An editor of our own, for now; `rustyline`, `reedline` and `crossterm` (do not build for waos) |
