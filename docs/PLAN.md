@@ -141,3 +141,6 @@ not in it, but its design leaves room for them (D40).
   - **Estimate.** A small milestone with a spike on `noline` first. Some 300 to 600 lines if
     written from scratch. Binary size needs watching: about 44 KiB of D24's budget were left
     before M4.
+- Stripping the function names from `rig.wasm`, an option if D24's 512 KiB gets tight. Measured
+  on 2026-12-13, after #35: 399 039 bytes instead of 489 315. `strip = true` in the release
+  profile should do it. The cost: stack traces in waos show function numbers, not names.
