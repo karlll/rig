@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::confirm::{CANNOT_ASK, Confirm, DECLINED, Decision, Request};
 use super::{Output, Tool, string_arg};
+use crate::agent::NOT_RUN;
 use crate::api::ToolSchema;
 use crate::interrupt::Interrupt;
 use crate::platform::{Platform, RunLimits, RunOutput, SHELL, SHELL_KIND};
@@ -95,6 +96,7 @@ impl Tool for ShellTool<'_> {
             Decision::Yes => {}
             Decision::No => return Output::from(DECLINED.to_owned()),
             Decision::CannotAsk => return Output::from(CANNOT_ASK.to_owned()),
+            Decision::Interrupted => return Output::from(NOT_RUN.to_owned()),
         }
         Output::from(
             match self.platform.run_shell(command, &self.limits, self.stop) {

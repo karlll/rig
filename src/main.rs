@@ -8,7 +8,7 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rig::agent::{Agent, Event, Outcome, Stats, StopReason};
+use rig::agent::{Agent, Event, NOT_RUN, Outcome, Stats, StopReason};
 use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
@@ -87,10 +87,10 @@ fn run() -> u8 {
     };
 
     // A session is loaded before any model call; a bad one stops the run here (D28).
-    let (session, start) = match &cli.session {
+    let (session, mut history) = match &cli.session {
         None => (None, History::new()),
         Some(name) => match open_session(name.clone(), cli.limits.max_history) {
-            Ok((session, start)) => (Some(session), start),
+            Ok((session, history)) => (Some(session), history),
             Err(e) => {
                 eprintln!("rig: {e}");
                 return EXIT_USAGE;
@@ -142,6 +142,7 @@ fn run() -> u8 {
                 )
                 .with(UpdatePlan),
             limits: limits.clone(),
+            stop: &CTRL_C,
         };
         let model = config.model.as_str();
         let mut save = |history: &History| match &session {
@@ -168,20 +169,11 @@ fn run() -> u8 {
             }
             other => print_event(other),
         };
-        agent.run(start, &cli.task, &mut on_event, &mut save)
+        agent.run(&mut history, &cli.task, &mut on_event, &mut save)
     };
 
     let code = match outcome {
-        Outcome::Answer(text) => {
-            let mut out = io::stdout().lock();
-            // A closed stdout (`rig … | head -0`) is not worth a panic.
-            let _ = out.write_all(text.as_bytes());
-            if !text.ends_with('\n') {
-                let _ = out.write_all(b"\n");
-            }
-            let _ = out.flush();
-            EXIT_ANSWER
-        }
+        Outcome::Answer(_) => EXIT_ANSWER,
         Outcome::Stopped(stop) => {
             eprintln!("{}", stopped_line(&stop));
             if let StopReason::Api(ApiError::Unreachable { .. }) = stop {
@@ -375,7 +367,18 @@ fn unreachable_hint(base_url: &str) -> String {
     )
 }
 
-/// Prints an event as one stderr line.
+/// The answer on stdout, ending in a line break.
+fn print_answer(text: &str) {
+    let mut out = io::stdout().lock();
+    // A closed stdout (`rig … | head -0`) is not worth a panic.
+    let _ = out.write_all(text.as_bytes());
+    if !text.ends_with('\n') {
+        let _ = out.write_all(b"\n");
+    }
+    let _ = out.flush();
+}
+
+/// Prints an event: the answer on stdout, everything else as one stderr line.
 fn print_event(event: Event) {
     match event {
         Event::ToolCall {
@@ -407,6 +410,7 @@ fn print_event(event: Event) {
             before,
             after,
         } => eprintln!("{}", trimmed_line(results, before, after)),
+        Event::Answer { text } => print_answer(text),
         // `run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
@@ -430,7 +434,7 @@ fn stopped_line(stop: &StopReason) -> String {
 /// output itself is only for the model. `None` when the command was not allowed to run,
 /// which the user already knows.
 fn shell_line(step: u32, result: &str) -> Option<String> {
-    if result == DECLINED || result == CANNOT_ASK {
+    if [DECLINED, CANNOT_ASK, NOT_RUN].contains(&result) {
         return None;
     }
     let ended = clean(result.lines().next().unwrap_or_default());
@@ -1183,5 +1187,6 @@ mod tests {
     fn a_command_that_was_not_allowed_shows_nothing() {
         assert_eq!(shell_line(1, DECLINED), None);
         assert_eq!(shell_line(1, CANNOT_ASK), None);
+        assert_eq!(shell_line(1, NOT_RUN), None);
     }
 }

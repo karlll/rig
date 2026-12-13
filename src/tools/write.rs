@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::confirm::{CANNOT_ASK_WRITE, Confirm, DECLINED_WRITE, Decision, Request};
 use super::paths::{Root, Target};
 use super::{Output, Tool, string_arg};
+use crate::agent::NOT_RUN;
 use crate::api::ToolSchema;
 
 /// Temporary file names tried beside a target before giving up.
@@ -31,6 +32,11 @@ impl WriteBudget {
             used: Cell::new(0),
             limit,
         }
+    }
+
+    /// Starts over, for the next run.
+    pub fn reset(&self) {
+        self.used.set(0);
     }
 
     /// Bytes written so far.
@@ -414,6 +420,7 @@ fn ask(confirm: &mut dyn Confirm, paused: &mut Duration, request: &Request) -> R
         Decision::Yes => Ok(()),
         Decision::No => Err(Output::from(DECLINED_WRITE.to_owned())),
         Decision::CannotAsk => Err(Output::from(CANNOT_ASK_WRITE.to_owned())),
+        Decision::Interrupted => Err(Output::from(NOT_RUN.to_owned())),
     }
 }
 
@@ -528,6 +535,16 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains(".rig-"))
             .collect()
+    }
+
+    #[test]
+    fn a_reset_budget_starts_over() {
+        let budget = WriteBudget::new(10);
+        budget.charge(10);
+        assert!(budget.check(1).is_err());
+        budget.reset();
+        assert_eq!(budget.used(), 0);
+        assert!(budget.check(10).is_ok());
     }
 
     #[test]

@@ -83,7 +83,7 @@ fn run_with(script: Vec<Scripted>, limits: Limits, confirm_answer: bool) -> Run 
 
 /// A run started from `start`; with `fail_saves`, every save fails.
 fn run_from(
-    start: History,
+    mut start: History,
     script: Vec<Scripted>,
     limits: Limits,
     confirm_answer: bool,
@@ -114,9 +114,10 @@ fn run_from(
                 ))
                 .with(UpdatePlan),
             limits: limits.clone(),
+            stop: &NEVER,
         };
         agent.run(
-            start,
+            &mut start,
             "the task",
             &mut |e| {
                 events.push(match e {
@@ -124,6 +125,7 @@ fn run_from(
                     Event::ToolResult { step, name, .. } => format!("result {step} {name}"),
                     Event::Retry { attempt, .. } => format!("retry {attempt}"),
                     Event::Trimmed { results, .. } => format!("trimmed {results}"),
+                    Event::Answer { text } => format!("answer {text}"),
                     Event::SaveFailed { error } => format!("save failed: {error}"),
                 })
             },
@@ -214,7 +216,8 @@ fn tool_calls_then_an_answer() {
             "call 1 list_dir",
             "result 1 list_dir",
             "call 2 read_file",
-            "result 2 read_file"
+            "result 2 read_file",
+            "answer It is 42."
         ]
     );
 }
@@ -542,8 +545,14 @@ fn a_file_is_written_then_edited() {
                     limits.max_file,
                 )),
             limits: limits.clone(),
+            stop: &NEVER,
         };
-        agent.run(History::new(), "the task", &mut |_| {}, &mut |_| Ok(()))
+        agent.run(
+            &mut History::new(),
+            "the task",
+            &mut |_| {},
+            &mut |_| Ok(()),
+        )
     };
     assert_eq!(outcome, Outcome::Answer("done".into()));
     assert_eq!(
@@ -948,4 +957,233 @@ fn the_same_plan_three_times_is_repetition() {
         })
     );
     assert_eq!(r.requests.len(), 3);
+}
+
+/// What ends a task early in `converse`.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// Raised this long after the task started.
+    After(Duration),
+    /// Raised at the first question, which is then not answered.
+    AtQuestion,
+    Never,
+}
+
+/// Says yes, or raises the flag instead.
+struct Asked<'a> {
+    stop: &'a Interrupt,
+    interrupt: bool,
+}
+
+impl Confirm for Asked<'_> {
+    fn confirm(&mut self, _: &Request) -> Decision {
+        if !self.interrupt {
+            return Decision::Yes;
+        }
+        self.stop.raise();
+        Decision::Interrupted
+    }
+}
+
+/// How one task ended: its outcome, its steps, and the first line of each tool result.
+type Ended = (Outcome, u32, Vec<String>);
+
+/// Several tasks on one history, as the interactive mode runs them. Returns how
+/// each task ended, the requests and the history.
+fn converse(
+    script: Vec<Scripted>,
+    limits: &Limits,
+    root: &Root,
+    tasks: &[(&str, Stop)],
+) -> (Vec<Ended>, Vec<Value>, History) {
+    let model = FakeModel::start(script);
+    let config = Config {
+        base_url: model.base_url(),
+        api_key: "valet-test-token".into(),
+        model: "test/model".into(),
+    };
+    let mut history = History::new();
+    let mut ended = Vec::new();
+    for (task, how) in tasks {
+        let stop = Interrupt::new();
+        let interrupt = matches!(how, Stop::AtQuestion);
+        let asked = || Asked {
+            stop: &stop,
+            interrupt,
+        };
+        let (mut ask_shell, mut ask_write) = (asked(), asked());
+        let budget = WriteBudget::new(limits.max_written);
+        let mut agent = Agent {
+            client: ModelClient::new(&Host, &config, limits, &stop),
+            tools: Registry::with_file_tools(limits.tool_output)
+                .with(ShellTool::new(
+                    &Host,
+                    &mut ask_shell,
+                    RunLimits::from_limits(limits),
+                    &stop,
+                ))
+                .with(WriteFile::new(
+                    root,
+                    &budget,
+                    &mut ask_write,
+                    limits.max_file,
+                )),
+            limits: limits.clone(),
+            stop: &stop,
+        };
+        let mut events = Vec::new();
+        let started = Instant::now();
+        let (outcome, stats) = std::thread::scope(|s| {
+            if let Stop::After(d) = how {
+                s.spawn(|| {
+                    std::thread::sleep(*d);
+                    stop.raise();
+                });
+            }
+            agent.run(
+                &mut history,
+                task,
+                &mut |e| {
+                    if let Event::ToolResult { name, result, .. } = e {
+                        events.push(format!("{name}: {}", result.lines().next().unwrap()));
+                    }
+                },
+                &mut |_| Ok(()),
+            )
+        });
+        // Far below the 10 s and 30 s that the interrupted things take.
+        assert!(started.elapsed() < Duration::from_secs(5), "{task}");
+        assert_valid(history.messages());
+        ended.push((outcome, stats.steps, events));
+    }
+    (ended, model.requests(), history)
+}
+
+const INTERRUPTED: Outcome = Outcome::Stopped(StopReason::Interrupted);
+
+#[test]
+fn a_second_task_goes_on_from_the_first() {
+    let tmp = TempDir::new("converse");
+    let limits = Limits {
+        max_steps: 2,
+        ..Limits::default()
+    };
+    let (ended, requests, history) = converse(
+        vec![
+            tool_call("list_dir", json!({"path": "/nonexistent"})),
+            answer("one"),
+            tool_call("list_dir", json!({"path": "/nonexistent"})),
+            answer("two"),
+        ],
+        &limits,
+        &Root::new(&tmp.0).unwrap(),
+        &[("first", Stop::Never), ("second", Stop::Never)],
+    );
+    // Two steps each: the limit counts for each task alone.
+    assert_eq!(ended[0].0, Outcome::Answer("one".into()));
+    assert_eq!(ended[1].0, Outcome::Answer("two".into()));
+    assert_eq!((ended[0].1, ended[1].1), (2, 2));
+    let sent: Vec<Message> = serde_json::from_value(requests[2]["messages"].clone()).unwrap();
+    assert_eq!(sent.len(), 6);
+    assert_eq!(sent[1], user("first"));
+    assert_eq!(sent[4..], [said("one"), user("second")]);
+    let systems = |m: &&Message| matches!(m, Message::System { .. });
+    assert_eq!(history.messages().iter().filter(systems).count(), 1);
+}
+
+#[test]
+fn a_task_after_a_guards_stop_is_answered() {
+    let tmp = TempDir::new("converse-stop");
+    let limits = Limits {
+        max_steps: 1,
+        ..Limits::default()
+    };
+    let (ended, requests, _) = converse(
+        vec![
+            tool_call("list_dir", json!({"path": "/nonexistent"})),
+            answer("ok"),
+        ],
+        &limits,
+        &Root::new(&tmp.0).unwrap(),
+        &[("first", Stop::Never), ("second", Stop::Never)],
+    );
+    assert_eq!(
+        ended[0].0,
+        Outcome::Stopped(StopReason::StepLimit { steps: 1 })
+    );
+    assert_eq!(ended[1].0, Outcome::Answer("ok".into()));
+    assert_eq!(requests.len(), 2);
+}
+
+#[test]
+fn an_interrupted_model_call_stops_the_task_and_not_the_conversation() {
+    let tmp = TempDir::new("converse-call");
+    let (ended, requests, _) = converse(
+        vec![Scripted::Hang(Duration::from_secs(10)), answer("ok")],
+        &Limits::default(),
+        &Root::new(&tmp.0).unwrap(),
+        &[
+            ("first", Stop::After(Duration::from_millis(300))),
+            ("second", Stop::Never),
+        ],
+    );
+    assert_eq!(ended[0].0, INTERRUPTED);
+    assert_eq!(ended[1].0, Outcome::Answer("ok".into()));
+    assert_eq!(requests.len(), 2);
+}
+
+#[test]
+fn an_interrupted_command_leaves_the_calls_after_it_undone() {
+    let tmp = TempDir::new("converse-command");
+    let (ended, requests, history) = converse(
+        vec![
+            tool_calls(&[
+                ("shell", json!({"command": "sleep 30"})),
+                ("write_file", json!({"path": "a", "content": "x"})),
+            ]),
+            answer("ok"),
+        ],
+        &Limits::default(),
+        &Root::new(&tmp.0).unwrap(),
+        &[
+            ("first", Stop::After(Duration::from_millis(500))),
+            ("second", Stop::Never),
+        ],
+    );
+    assert_eq!(ended[0].0, INTERRUPTED);
+    assert_eq!(ended[0].2, ["shell: killed: the user stopped the task"]);
+    assert!(!tmp.0.join("a").exists());
+    assert!(matches!(&history.messages()[4], Message::Tool { content, .. } if content == NOT_RUN));
+    assert_eq!(ended[1].0, Outcome::Answer("ok".into()));
+    assert_eq!(requests.len(), 2);
+}
+
+#[test]
+fn an_interrupt_at_a_question_does_nothing_that_was_asked_about() {
+    let tmp = TempDir::new("converse-question");
+    let marker = tmp.path("ran");
+    let (ended, requests, _) = converse(
+        vec![
+            tool_calls(&[
+                ("shell", json!({"command": format!("touch {marker}")})),
+                ("write_file", json!({"path": "a", "content": "x"})),
+            ]),
+            tool_calls(&[("write_file", json!({"path": "a", "content": "x"}))]),
+            answer("ok"),
+        ],
+        &Limits::default(),
+        &Root::new(&tmp.0).unwrap(),
+        &[
+            ("first", Stop::AtQuestion),
+            ("second", Stop::AtQuestion),
+            ("third", Stop::Never),
+        ],
+    );
+    assert_eq!(ended[0].0, INTERRUPTED);
+    assert_eq!(ended[0].2, [format!("shell: {NOT_RUN}")]);
+    assert_eq!(ended[1].0, INTERRUPTED);
+    assert_eq!(ended[1].2, [format!("write_file: {NOT_RUN}")]);
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 0, "nothing ran");
+    assert_eq!(ended[2].0, Outcome::Answer("ok".into()));
+    assert_eq!(requests.len(), 3);
 }

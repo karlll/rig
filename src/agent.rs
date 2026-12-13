@@ -9,6 +9,7 @@ use crate::client::ModelClient;
 use crate::config::Limits;
 use crate::guards::{Budget, NUDGE, PlanOnly, Repetition, Stall, StallVerdict};
 use crate::history::History;
+use crate::interrupt::Interrupt;
 use crate::tools::Registry;
 
 /// What the model is told about itself before the task. The working directory follows it.
@@ -79,6 +80,8 @@ pub enum Event<'a> {
         before: usize,
         after: usize,
     },
+    /// The model's final answer, once the run is over and saved. Also in the `Outcome`.
+    Answer { text: &'a str },
     /// Saving the history failed; the run goes on. `error` is the error's text.
     SaveFailed { error: &'a str },
 }
@@ -100,6 +103,8 @@ pub enum StopReason {
     Stalled { replies: u32, kind: StallKind },
     /// A model API error that retrying cannot fix.
     Api(ApiError),
+    /// The user stopped the run (D41).
+    Interrupted,
 }
 
 /// What the replies of a `StopReason::Stalled` had in common.
@@ -137,31 +142,35 @@ impl std::fmt::Display for StopReason {
                 })
             }
             StopReason::Api(e) => write!(f, "model API error: {e}"),
+            StopReason::Interrupted => f.write_str("interrupted"),
         }
     }
 }
 
-/// The four parts of a run (D5): the model, its memory (built per run), the tools, and
-/// the limits the guards enforce.
+/// The four parts of a run (D5): the model, its memory (given to each run), the tools, and
+/// the limits the guards enforce. `stop` is what ends a run early: the same flag that the
+/// client and the tools were given.
 pub struct Agent<'a> {
     pub client: ModelClient<'a>,
     pub tools: Registry<'a>,
     pub limits: Limits,
+    pub stop: &'a Interrupt,
 }
 
 impl Agent<'_> {
     /// Runs `task` to an answer or a stop (architecture.md § 3, plans/m0.md "The loop").
     /// Every way out is an `Outcome`; nothing here waits without a bound.
     ///
-    /// `start` is empty for a new run, or a loaded session (D28): its system message is
-    /// replaced by the current system prompt (or one is inserted), then `task` is appended.
-    /// The limits count for this run alone. `save` is called after every step, once the
+    /// `history` is empty, a loaded session (D28), or what earlier runs left (D36): its
+    /// system message is replaced by the current system prompt (or one is inserted), then
+    /// `task` is appended. However the run ends, it is left a valid conversation that the
+    /// next run can go on from. The limits count for this run alone. `save` is called after every step, once the
     /// step's messages are all in the history (the reply and every tool result, or the
     /// answer, or the nudge), and once more before returning; a save error is reported as
     /// [`Event::SaveFailed`] and the run goes on.
     pub fn run(
         &mut self,
-        start: History,
+        history: &mut History,
         task: &str,
         on_event: &mut dyn FnMut(Event),
         save: &mut dyn FnMut(&History) -> io::Result<()>,
@@ -180,7 +189,6 @@ impl Agent<'_> {
         let mut plan_only = PlanOnly::new(self.limits.plan_only_limit);
         let schemas = self.tools.schemas();
 
-        let mut history = start;
         history.replace_system(system_prompt());
         history.push(Message::User {
             content: task.to_owned(),
@@ -200,9 +208,12 @@ impl Agent<'_> {
                 });
             }
 
-            // 2. The hard limits, before every model call.
+            // 2. The user's interrupt and the hard limits, before every model call.
+            if self.stop.is_raised() {
+                break Outcome::Stopped(StopReason::Interrupted);
+            }
             let now = Instant::now();
-            if let Err(stop) = budget.check(&history, now) {
+            if let Err(stop) = budget.check(history, now) {
                 break Outcome::Stopped(stop);
             }
 
@@ -256,7 +267,7 @@ impl Agent<'_> {
                     .run_calls(
                         step,
                         &calls,
-                        &mut history,
+                        history,
                         &mut budget,
                         &mut repetition,
                         on_event,
@@ -267,12 +278,15 @@ impl Agent<'_> {
             };
 
             // 8. The step's messages are all in: saved, then again or the end.
-            save(&history, on_event);
+            save(history, on_event);
             if let Some(outcome) = end {
                 break outcome;
             }
         };
-        save(&history, on_event);
+        save(history, on_event);
+        if let Outcome::Answer(text) = &outcome {
+            on_event(Event::Answer { text });
+        }
 
         let stats = Stats {
             steps: budget.steps(),
@@ -284,9 +298,9 @@ impl Agent<'_> {
         (outcome, stats)
     }
 
-    /// Runs one reply's tool calls in order. A repetition stops the run, but only after
-    /// every call has a result in the history, so the history stays a valid conversation:
-    /// the calls after the one that tripped it are answered with [`NOT_RUN`].
+    /// Runs one reply's tool calls in order. A repetition or an interrupt stops the run, but
+    /// only after every call has a result in the history, so the history stays a valid
+    /// conversation: the calls after that point are answered with [`NOT_RUN`].
     fn run_calls(
         &mut self,
         step: u32,
@@ -302,6 +316,9 @@ impl Agent<'_> {
                 call.function.name.as_str(),
                 call.function.arguments.as_str(),
             );
+            if self.stop.is_raised() {
+                stop = Some(StopReason::Interrupted);
+            }
             let result = if stop.is_some() {
                 NOT_RUN.to_owned()
             } else {
@@ -327,6 +344,9 @@ impl Agent<'_> {
                 content: result,
             });
         }
+        if self.stop.is_raised() {
+            stop = Some(StopReason::Interrupted);
+        }
         stop.map_or(Ok(()), Err)
     }
 }
@@ -344,6 +364,7 @@ fn system_prompt() -> String {
 fn api_stop(e: ApiError, budget: &Budget) -> StopReason {
     let now = Instant::now();
     match e {
+        ApiError::Interrupted => StopReason::Interrupted,
         ApiError::Transient { .. } if budget.remaining(now).is_zero() => StopReason::TimeLimit {
             elapsed: budget.elapsed(now),
         },

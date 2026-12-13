@@ -62,13 +62,14 @@ fn real_model_reads_a_file_and_answers() {
                 &NEVER,
             )),
             limits: limits.clone(),
+            stop: &NEVER,
         };
         let task = format!(
             "Read the file {} with read_file and reply with only the word it contains.",
             file.display()
         );
         agent.run(
-            rig::history::History::new(),
+            &mut rig::history::History::new(),
             &task,
             &mut |e| {
                 if let rig::agent::Event::ToolCall { name, .. } = e {

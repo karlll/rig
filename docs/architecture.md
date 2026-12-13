@@ -99,6 +99,8 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 3. **Running out of steps is an outcome, not "nothing".** `RUN` returns either an answer
    or a typed reason for stopping. `MAX_STEPS` is one of several guards.
 4. **Guards are checked at fixed points in every step**, not only by counting steps:
+   - before each model call, and before and after each tool call: the user's interrupt
+     (`Interrupt`, D41). It also ends a model call, a wait and a running command at once;
    - before each model call: steps, tokens used (from the API's `usage`), wall-clock
      time, and the size of the history. Just before these checks, a history over
      `history_target` has its oldest tool results replaced by a stub naming their size,
@@ -113,8 +115,10 @@ explicit, because the riskiest part of the project is a loop that never stops (D
 5. **Errors from the model API are classified.** Some end the run, some are waited out,
    some are retried a bounded number of times (see § 4).
 
-A run starts from a history: empty, or a session loaded by `main.rs` before the loop
-(`Session::load`, size-checked, D26). Its system message is replaced by the current
+A run works on a history that its caller owns: empty, a session loaded by `main.rs` before
+the loop (`Session::load`, size-checked, D26), or what earlier runs of the same conversation
+left (D36). However a run ends, the history stays a valid conversation, so the next run can go
+on from it. Its system message is replaced by the current
 prompt, then the task is appended (D28). After every step, once the step's messages are
 all in the history (the assistant reply and every tool result, the answer, or the stop),
 the loop calls a save hook, and once more before it returns, so a session file always
@@ -139,6 +143,7 @@ pub enum StopReason {
     HistoryLimit { bytes: usize, limit: usize },
     Repetition { tool: String, count: u32 },
     Stalled { replies: u32, kind: StallKind }, // Empty, or PlanOnly (D31)
+    Interrupted, // by the user (D41)
     Api(ApiError), // a refusal that retrying cannot fix: 401, 402, 403
 }
 ```

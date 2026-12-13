@@ -3,8 +3,9 @@ id: "82dc4937-4cf5-4086-a008-2b509df120f4"
 number: 33
 title: "M4: The loop continues a conversation and can be interrupted"
 createdAt: "2026-12-13T13:16:18.371432Z"
-updatedAt: "2026-12-13T13:16:18.371432Z"
-assignees: []
+updatedAt: "2026-12-13T13:21:03.568271Z"
+assignees:
+- "Claude Code"
 categories:
 - "m4"
 - "loop"
@@ -33,12 +34,24 @@ Repository root: `/Users/karl/Projects/rig`. Standard gates: `cargo build`, `car
 
 ## Acceptance Criteria
 
-- [ ] `tests/scenarios.rs`: two runs on one history; the second request holds both tasks and the
+- [x] `tests/scenarios.rs`: two runs on one history; the second request holds both tasks and the
       first answer, one system message, and has its own step count.
-- [ ] Interrupted in a model call, in the first of two tool calls, and at a question: each ends
+- [x] Interrupted in a model call, in the first of two tool calls, and at a question: each ends
       in `StopReason::Interrupted` with no further request, every tool call has a result, and
       the next run on the same history works.
-- [ ] Interrupted at a question: the command is not run and the file is not written.
-- [ ] After a guard's stop, the next run on the same history works.
-- [ ] `tests/cli.rs` passes unchanged.
-- [ ] The standard gates.
+- [x] Interrupted at a question: the command is not run and the file is not written.
+- [x] After a guard's stop, the next run on the same history works.
+- [x] `tests/cli.rs` passes unchanged.
+- [x] The standard gates.
+
+## Implementation Notes
+
+- As in the plan. `Agent` has a field `stop: &Interrupt`, the same flag that the client and the
+  shell tool are given.
+- `Event::Answer` is sent after the last save, so a save error is still printed before the answer.
+- The flag is checked before and after each tool call. An interrupt wins over a repetition found
+  by the same call.
+- `shell_line` prints nothing for `NOT_RUN`, as for a declined command.
+- For T4: `WriteBudget::reset` is there but nothing calls it yet, and `exit_code` gives 3 for
+  `Interrupted`, which cannot happen in `rig "task"` before #37.
+- `rig.wasm` 481 989 bytes, of 524 288 allowed.

@@ -47,6 +47,8 @@ pub enum Decision {
     No,
     /// The user could not be asked; nothing happens.
     CannotAsk,
+    /// The user stopped the task instead of answering (D41); nothing happens.
+    Interrupted,
 }
 
 impl From<bool> for Decision {
