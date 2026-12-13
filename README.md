@@ -50,8 +50,11 @@ other place is refused with `403 origin_not_allowed` (exit 4).
 ## Running it
 
 ```
-rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] "task"
+rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS] [--stats] ["task"]
 ```
+
+With a task, rig runs it and ends. Without one, on a terminal, it prompts for one task after
+another (see "Several tasks in one conversation" below).
 
 | Flag | Limit | Default |
 |---|---|---|
@@ -131,6 +134,37 @@ rig:   [ ] Write CHANGES.md
 When a run ends, with an answer or stopped, while the plan has open steps, rig names them:
 `rig: plan: 1 of 3 done, left:` and one line each. With `--session` the model still has the
 plan in the next run and can go on from it.
+
+### Several tasks in one conversation
+
+`rig` without a task prompts for one, runs it and prompts again. Each task goes on from the
+ones before:
+
+```
+$ rig
+rig: interactive; Ctrl-C stops a task, Ctrl-D leaves
+rig> what does main.rs do?
+rig: [1] read_file: src/main.rs
+It parses the arguments and …
+rig> and how long is it?
+```
+
+- **Ctrl-C** at the prompt drops the line. During a task, or at a y/N question, it stops the
+  task (`rig: stopped: interrupted`) and the prompt returns: a running command is killed, and
+  a model call is abandoned, though the model may still finish it and bill for it. A second
+  Ctrl-C while rig is still stopping ends rig. (In `rig "task"`, Ctrl-C ends rig.)
+- **Ctrl-D** at an empty prompt leaves, with exit code 0, whatever became of the tasks.
+- **A paste** of several lines is one task. If its last line has no line break, rig waits for
+  Enter; you can type on, but no longer erase what was pasted.
+- **A line** can be as long as the terminal allows: 1 023 bytes on macOS, 4 095 in waos. On
+  macOS a longer one is stuck, Enter included, until Ctrl-U erases it. A task can be 64 KiB in
+  all; for more, put the text in a file and name it.
+- **The limits** (steps, tokens, time, bytes written) start over for each task, and any stop
+  returns to the prompt. The 512 KiB for the conversation hold for all tasks together; when it
+  is full, rig says so and runs no more tasks: leave and start again.
+- **Nothing is kept** after you leave, unless you give `--session`.
+- The answer goes to stdout and everything else, the prompt too, to stderr. On a terminal,
+  control characters in an answer are shown as `?`.
 
 ### Running without prompts: `--yes`
 
@@ -216,7 +250,7 @@ has no `&&`, `;`, globs or `$(…)`.
 | Exit | Meaning |
 |---|---|
 | 0 | An answer, on stdout |
-| 2 | Usage or configuration error: no task, a bad flag, `RIG_API_KEY` not set |
+| 2 | Usage or configuration error: no task and no terminal to ask for one on, a bad flag, `RIG_API_KEY` not set |
 | 3 | Stopped by a guard (below) |
 | 4 | Stopped by a model API error, including valet not reachable |
 
@@ -230,4 +264,5 @@ A stop prints `rig: stopped: <reason>` on stderr:
 | `history limit reached` | the conversation grew past 512 KiB, even after old tool results were trimmed (rig trims them above 256 KiB, keeping the last six whole) |
 | `repetition` | the same tool call gave the same result 3 times within the last 8 calls |
 | `stalled` | 2 replies in a row with neither a tool call nor an answer, or 5 that only updated the plan |
+| `interrupted` | Ctrl-C, when rig was started without a task |
 | `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |

@@ -104,6 +104,8 @@ pub struct Limits {
     pub max_file: usize,
     /// All bytes the file tools write in one run (D23).
     pub max_written: u64,
+    /// One task typed or pasted at the prompt, in bytes.
+    pub max_task: usize,
 }
 
 impl Default for Limits {
@@ -127,6 +129,7 @@ impl Default for Limits {
             max_rate_waits: 3,
             max_file: 512 * 1024,
             max_written: 4 * 1024 * 1024,
+            max_task: 64 * 1024,
         }
     }
 }

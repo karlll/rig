@@ -195,7 +195,9 @@ outside `src/platform/` and `src/main.rs` is plain `std`.
 
 ```
 src/
-  main.rs            # the CLI: flags (--yes, --session), Config::from_env, loading the session and the save hook, the Policy around the terminal Confirm and its previews, output, exit codes
+  main.rs            # the CLI: flags (--yes, --session), Config::from_env, loading the session, building the agent; Runner, which runs one task with its save hook and output; the Policy around the terminal Confirm; exit codes
+  interactive.rs     # `rig` without a task: the prompt loop (D35)
+  show.rs            # every line rig prints: events, stops, plans, stats, the previews before a question
   lib.rs             # the modules below, public so the tests can use them
   config.rs          # Config (RIG_* variables), Limits and their defaults
   api.rs             # chat-completion types; ApiError and its classification

@@ -1,4 +1,5 @@
-//! The built `rig` binary in a pseudo-terminal, against the fake model (plans/m4.md, T3).
+//! The built `rig` binary in a pseudo-terminal, against the fake model (plans/m4.md, T3
+//! and T4).
 #![cfg(not(target_os = "wasi"))]
 
 mod common;
@@ -12,12 +13,16 @@ use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
-use common::{FakeModel, answer, tool_call};
+use common::{FakeModel, Scripted, answer, tool_call};
 use rig::tools::DECLINED;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// How long anything may take; far more than it does, for a loaded machine.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+const PROMPT: &str = "rig> ";
+const CTRL_C: &str = "\x03";
+const CTRL_D: &str = "\x04";
 
 /// A pseudo-terminal and everything that has appeared on it.
 struct Pty {
@@ -61,6 +66,7 @@ impl Pty {
             .args(args)
             .current_dir(&dir.0)
             .env_remove("RIG_MODEL")
+            .env("HOME", &dir.0)
             .env("RIG_BASE_URL", model.base_url())
             .env("RIG_API_KEY", "valet-pty-test-token")
             .stdin(stdio())
@@ -95,17 +101,39 @@ impl Pty {
         n > 0
     }
 
-    /// Waits until `text` is on the screen.
-    fn wait_for(&mut self, text: &str) {
+    /// Waits until `done`, looking at the screen meanwhile.
+    fn until(&mut self, what: &str, done: impl Fn(&Pty) -> bool) {
         let start = Instant::now();
-        while !self.screen.contains(text) {
+        while !done(self) {
             assert!(
                 start.elapsed() < PATIENCE,
-                "no {text:?} in:\n{}",
+                "waiting for {what}:\n{}",
                 self.screen
             );
-            self.look(Duration::from_millis(50));
+            self.look(Duration::from_millis(20));
         }
+    }
+
+    /// Waits until `text` is on the screen.
+    fn wait_for(&mut self, text: &str) {
+        self.until(text, |p| p.screen.contains(text));
+    }
+
+    /// Waits until rig has prompted `n` times in all.
+    fn wait_prompt(&mut self, n: usize) {
+        self.until(&format!("prompt {n}"), |p| {
+            p.screen.matches(PROMPT).count() >= n
+        });
+        assert_eq!(self.screen.matches(PROMPT).count(), n, "{}", self.screen);
+    }
+
+    /// Ctrl-D at the prompt: rig ends with 0 and the terminal is as it was.
+    fn leave(&mut self, rig: &mut Rig) {
+        self.type_keys(CTRL_D);
+        assert_eq!(self.wait_exit(rig), Some(0), "{}", self.screen);
+        let settings = self.settings();
+        assert_eq!(settings.len(), 2, "{}", self.screen);
+        assert_eq!(settings[0], settings[1]);
     }
 
     /// Waits for rig to end; its exit code.
@@ -200,4 +228,254 @@ fn a_yes_after_the_question_runs_the_command() {
     assert!(result.contains("exit status: 0"), "{result}");
     // Also when something was typed earlier.
     assert!(one_question("both", "n\nn", "y\n").0);
+}
+
+/// `rig` without a task, at its first prompt.
+fn interactive(dir: &TempDir, model: &FakeModel, args: &[&str]) -> (Pty, Rig) {
+    let mut pty = Pty::new();
+    let rig = pty.rig(dir, model, args);
+    pty.wait_prompt(1);
+    (pty, rig)
+}
+
+/// The content of a request's user messages: the tasks so far.
+fn tasks(request: &Value) -> Vec<&str> {
+    let messages = request["messages"].as_array().unwrap();
+    messages
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_second_task_continues_the_first() {
+    let dir = TempDir::new("two");
+    let model = FakeModel::start(vec![answer("It is 42."), answer("Because.")]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &["--stats"]);
+    pty.type_keys("what is it?\n");
+    pty.wait_prompt(2);
+    // An empty line is only a new prompt.
+    pty.type_keys("\n");
+    pty.wait_prompt(3);
+    pty.type_keys("and why?\n");
+    pty.wait_prompt(4);
+    assert!(pty.screen.contains("\nIt is 42."), "{}", pty.screen);
+    assert!(pty.screen.contains("\nBecause."), "{}", pty.screen);
+    // The stats are each task's own.
+    assert_eq!(pty.screen.matches("stats: 1 steps, 100 tokens").count(), 2);
+    pty.leave(&mut rig);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(tasks(&requests[1]), ["what is it?", "and why?"]);
+    assert_eq!(requests[1]["messages"][2]["content"], "It is 42.");
+}
+
+#[test]
+fn ctrl_c_stops_the_task_and_not_rig() {
+    let dir = TempDir::new("ctrl-c");
+    let model = FakeModel::start(vec![
+        Scripted::Hang(Duration::from_secs(60)),
+        answer("After the model call."),
+        tool_call(
+            "shell",
+            json!({"command": "touch started; sleep 30; touch late"}),
+        ),
+        answer("After the command."),
+        tool_call("shell", json!({"command": "touch asked"})),
+        answer("After the question."),
+    ]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &[]);
+
+    // In a model call that hangs.
+    pty.type_keys("one\n");
+    pty.until("the first request", |_| model.requests().len() == 1);
+    pty.type_keys(CTRL_C);
+    pty.wait_prompt(2);
+    assert_eq!(pty.screen.matches("\nrig: stopped: interrupted").count(), 1);
+
+    // At the prompt, with a half-typed line. The abandoned call is still running.
+    pty.type_keys("dropped");
+    pty.type_keys(CTRL_C);
+    pty.wait_prompt(3);
+    pty.type_keys("two\n");
+    pty.wait_prompt(4);
+    assert!(pty.screen.contains("After the model call."));
+
+    // In a command.
+    pty.type_keys("three\n");
+    pty.wait_for("[y/N] ");
+    pty.type_keys("y\n");
+    pty.until("the command", |_| dir.0.join("started").exists());
+    pty.type_keys(CTRL_C);
+    pty.wait_prompt(5);
+    assert!(
+        pty.screen
+            .contains("\nrig: [1] shell: killed: the user stopped the task"),
+        "{}",
+        pty.screen
+    );
+    assert_eq!(pty.screen.matches("\nrig: stopped: interrupted").count(), 2);
+    pty.type_keys("four\n");
+    pty.wait_prompt(6);
+    assert!(pty.screen.contains("After the command."));
+
+    // At a question.
+    pty.type_keys("five\n");
+    pty.wait_for("run `touch asked`? [y/N] ");
+    pty.type_keys(CTRL_C);
+    pty.wait_prompt(7);
+    assert_eq!(pty.screen.matches("\nrig: stopped: interrupted").count(), 3);
+    pty.type_keys("six\n");
+    pty.wait_prompt(8);
+    assert!(pty.screen.contains("After the question."));
+    pty.leave(&mut rig);
+
+    assert!(!dir.0.join("asked").exists() && !dir.0.join("late").exists());
+    let requests = model.requests();
+    assert_eq!(requests.len(), 6);
+    assert_eq!(
+        tasks(&requests[5]),
+        ["one", "two", "three", "four", "five", "six"]
+    );
+}
+
+#[test]
+fn a_second_ctrl_c_ends_rig() {
+    let dir = TempDir::new("second");
+    // A process that leaves the group and holds the output: after the first Ctrl-C rig
+    // waits a second for it (READER_GRACE).
+    let command =
+        "perl -MPOSIX -e 'fork and exit; POSIX::setsid(); sleep 5'; touch started; sleep 30";
+    let model = FakeModel::start(vec![
+        tool_call("shell", json!({"command": command})),
+        answer("Never said."),
+    ]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &["--yes=shell"]);
+    pty.type_keys("go\n");
+    pty.until("the command", |_| dir.0.join("started").exists());
+    pty.type_keys(CTRL_C);
+    pty.wait_for("^C");
+    // Until rig has taken the first one; well within the second it then waits.
+    std::thread::sleep(Duration::from_millis(200));
+    pty.type_keys(CTRL_C);
+    let code = pty.wait_exit(&mut rig);
+    assert_ne!(code, Some(0), "{}", pty.screen);
+    assert_eq!(pty.screen.matches(PROMPT).count(), 1, "{}", pty.screen);
+    assert!(!pty.screen.contains("rig: stopped"), "{}", pty.screen);
+}
+
+#[test]
+fn a_guards_stop_returns_to_the_prompt() {
+    let dir = TempDir::new("guard");
+    let model = FakeModel::start(vec![
+        tool_call("list_dir", json!({"path": "."})),
+        answer("Fine now."),
+    ]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &["--max-steps", "1"]);
+    pty.type_keys("one\n");
+    pty.wait_prompt(2);
+    assert!(
+        pty.screen.contains("rig: stopped: step limit reached"),
+        "{}",
+        pty.screen
+    );
+    pty.type_keys("two\n");
+    pty.wait_prompt(3);
+    assert!(pty.screen.contains("Fine now."), "{}", pty.screen);
+    pty.leave(&mut rig);
+}
+
+#[test]
+fn a_paste_is_one_task() {
+    let dir = TempDir::new("paste");
+    let model = FakeModel::start(vec![answer("Read.")]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &[]);
+    pty.type_keys("first\nsecond\nthird");
+    // Well after the paste was taken: nothing starts before Enter.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(model.requests().len(), 0);
+    pty.type_keys("\n");
+    pty.wait_prompt(2);
+    pty.leave(&mut rig);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(tasks(&requests[0]), ["first\nsecond\nthird"]);
+}
+
+#[test]
+fn a_task_over_the_cap_is_refused() {
+    let dir = TempDir::new("cap");
+    let model = FakeModel::start(vec![answer("Short.")]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &[]);
+    // In pieces, and the echo read in between, so that neither side's buffer fills.
+    let line = format!("{}\n", "x".repeat(500));
+    for _ in 0..140 {
+        pty.type_keys(&line);
+        while pty.look(Duration::ZERO) {}
+    }
+    pty.wait_for("rig: a task can be at most 65 536 bytes");
+    pty.wait_prompt(2);
+    pty.type_keys("short\n");
+    pty.wait_prompt(3);
+    pty.leave(&mut rig);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(tasks(&requests[0]), ["short"]);
+}
+
+#[test]
+fn control_characters_in_an_answer_are_shown_as_question_marks() {
+    let dir = TempDir::new("escape");
+    let model = FakeModel::start(vec![answer("a\x1b[2Jb\tc\nd")]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &[]);
+    pty.type_keys("one\n");
+    pty.wait_prompt(2);
+    assert!(pty.screen.contains("a?[2Jb\tc\r\nd"), "{:?}", pty.screen);
+    assert!(!pty.screen.contains('\x1b'), "{:?}", pty.screen);
+    pty.leave(&mut rig);
+}
+
+#[test]
+fn a_session_holds_every_task() {
+    let dir = TempDir::new("session");
+    let model = FakeModel::start(vec![answer("One."), answer("Two.")]);
+    let (mut pty, mut rig) = interactive(&dir, &model, &["--session", "s"]);
+    pty.type_keys("first task\n");
+    pty.wait_prompt(2);
+    pty.type_keys("second task\n");
+    pty.wait_prompt(3);
+    pty.leave(&mut rig);
+    let file = fs::read(dir.0.join(".local/state/rig/sessions/s.json")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(tasks(&file), ["first task", "second task"]);
+}
+
+/// Fills the conversation with one answer, then tries twice to go on. What rig says.
+fn full_conversation(name: &str, args: &[&str]) -> String {
+    let dir = TempDir::new(name);
+    // Lines, since the history cannot be trimmed of an answer.
+    let model = FakeModel::start(vec![answer(&"0123456789\n".repeat(50_000))]);
+    let (mut pty, mut rig) = interactive(&dir, &model, args);
+    pty.type_keys("write a lot\n");
+    pty.wait_prompt(2);
+    pty.type_keys("go on\n");
+    pty.wait_prompt(3);
+    pty.type_keys("go on\n");
+    pty.wait_prompt(4);
+    pty.leave(&mut rig);
+    assert_eq!(model.requests().len(), 1);
+    pty.screen.rsplit("0123456789").next().unwrap().to_owned()
+}
+
+#[test]
+fn a_full_conversation_is_said() {
+    let full = "rig: this conversation is full; start rig again for a new one";
+    let said = full_conversation("full", &[]);
+    assert_eq!(said.matches("stopped: history limit").count(), 1, "{said}");
+    assert_eq!(said.matches(&format!("{full}\r\n")).count(), 2, "{said}");
+    let said = full_conversation("full-session", &["--session", "s"]);
+    let full = format!("{full}, with another --session name\r\n");
+    assert_eq!(said.matches(&full).count(), 2, "{said}");
 }

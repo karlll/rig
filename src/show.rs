@@ -55,6 +55,25 @@ pub fn unreachable_hint(base_url: &str) -> String {
     )
 }
 
+/// The conversation has reached the history limit (D44).
+pub fn full_line(session: bool) -> String {
+    let with = if session {
+        ", with another --session name"
+    } else {
+        ""
+    };
+    format!("rig: this conversation is full; start rig again for a new one{with}")
+}
+
+/// A task over the cap, which was dropped.
+pub fn too_long_line(max: usize) -> String {
+    format!(
+        "rig: a task can be at most {} bytes; nothing was run. Put long text in a file and \
+         name it.",
+        group(max as u64)
+    )
+}
+
 /// The answer on stdout, ending in a line break.
 fn print_answer(text: &str) {
     let mut out = io::stdout().lock();
@@ -66,8 +85,9 @@ fn print_answer(text: &str) {
     let _ = out.flush();
 }
 
-/// Prints an event: the answer on stdout, everything else as one stderr line.
-pub fn print_event(event: Event) {
+/// Prints an event: the answer on stdout, everything else as one stderr line. With
+/// `clean_answer`, control characters in the answer are shown as `?` (D45).
+pub fn print_event(event: Event, clean_answer: bool) {
     match event {
         Event::ToolCall {
             step,
@@ -98,8 +118,9 @@ pub fn print_event(event: Event) {
             before,
             after,
         } => eprintln!("{}", trimmed_line(results, before, after)),
+        Event::Answer { text } if clean_answer => print_answer(&clean(text)),
         Event::Answer { text } => print_answer(text),
-        // `run` reports it with the session's name, once.
+        // `Runner::run` reports it with the session's name, once.
         Event::SaveFailed { error } => eprintln!("rig: could not save the session: {error}"),
     }
 }
@@ -527,6 +548,20 @@ mod tests {
             save_failed_line("foo", "disk full"),
             "rig: could not save session foo: disk full; the run goes on unsaved"
         );
+    }
+
+    #[test]
+    fn what_the_prompt_says_about_a_limit() {
+        assert_eq!(
+            full_line(false),
+            "rig: this conversation is full; start rig again for a new one"
+        );
+        assert_eq!(
+            full_line(true),
+            "rig: this conversation is full; start rig again for a new one, with another \
+             --session name"
+        );
+        assert!(too_long_line(64 * 1024).contains("at most 65 536 bytes;"));
     }
 
     #[test]

@@ -1,8 +1,10 @@
-//! `rig "task"`: one run, from the command line (D14). The answer goes to stdout; tool
+//! The command line: `rig "task"` is one run (D14), and `rig` alone prompts for one task
+//! after another (D35, `interactive.rs`). The answer goes to stdout; tool
 //! calls, retries, the stop reason and `--stats` go to stderr. Exit codes: 0 an answer,
 //! 2 usage or configuration, 3 stopped by a guard, 4 stopped by an API error
 //! (plans/m0.md, "Output and exit codes").
 
+mod interactive;
 mod show;
 
 use std::cell::RefCell;
@@ -30,10 +32,15 @@ use crate::show::{
 
 const USAGE: &str =
     "usage: rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS]
-           [--stats] \"task\"
+           [--stats] [\"task\"]
 
 Runs one task with a model reached through valet and prints the answer. Shell commands
 and file changes are asked about on the terminal first.
+
+Without a task, on a terminal, rig prompts for one task after another in the same
+conversation. Ctrl-C stops the task (a second one, while rig is still stopping, ends
+rig), and Ctrl-D at the prompt leaves. Lines pasted together are one task. The limits
+below count for each task.
 
   --session NAME    keep this run's conversation in the session NAME and continue it next
                     time (~/.local/state/rig/sessions/NAME.json); created if missing
@@ -80,6 +87,10 @@ fn run() -> u8 {
         }
         Err(e) => return usage_error(&e),
     };
+    let on_terminal = io::stdin().is_terminal();
+    if cli.task.is_none() && !on_terminal {
+        return usage_error("no task given");
+    }
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -89,7 +100,7 @@ fn run() -> u8 {
     };
 
     // A session is loaded before any model call; a bad one stops the run here (D28).
-    let (session, mut history) = match &cli.session {
+    let (session, history) = match &cli.session {
         None => (None, History::new()),
         Some(name) => match open_session(name.clone(), cli.limits.max_history) {
             Ok((session, history)) => (Some(session), history),
@@ -111,7 +122,7 @@ fn run() -> u8 {
 
     // One terminal, asked by every tool that acts, except about what --yes granted.
     let grants = cli.grants;
-    let mut terminal = TerminalConfirm::new(io::stdin().is_terminal(), grants);
+    let mut terminal = TerminalConfirm::new(on_terminal, grants);
     let confirm = RefCell::new(Policy {
         grants,
         inner: &mut terminal,
@@ -119,78 +130,122 @@ fn run() -> u8 {
     let (mut ask_write, mut ask_edit, mut ask_shell) = (&confirm, &confirm, &confirm);
     let limits = cli.limits;
     let budget = WriteBudget::new(limits.max_written);
-    // The last valid plan of this run, for what is left at the end (D33).
-    let mut plan: Option<Plan> = None;
-    let (outcome, stats) = {
-        let mut agent = Agent {
-            client: ModelClient::new(&Host, &config, &limits, &CTRL_C),
-            tools: Registry::with_file_tools(limits.tool_output)
-                .with(
-                    WriteFile::new(&root, &budget, &mut ask_write, limits.max_file)
-                        .granted(grants.write),
+    let agent = Agent {
+        client: ModelClient::new(&Host, &config, &limits, &CTRL_C),
+        tools: Registry::with_file_tools(limits.tool_output)
+            .with(
+                WriteFile::new(&root, &budget, &mut ask_write, limits.max_file)
+                    .granted(grants.write),
+            )
+            .with(
+                EditFile::new(&root, &budget, &mut ask_edit, limits.max_file).granted(grants.write),
+            )
+            .with(
+                ShellTool::new(
+                    &Host,
+                    &mut ask_shell,
+                    RunLimits::from_limits(&limits),
+                    &CTRL_C,
                 )
-                .with(
-                    EditFile::new(&root, &budget, &mut ask_edit, limits.max_file)
-                        .granted(grants.write),
-                )
-                .with(
-                    ShellTool::new(
-                        &Host,
-                        &mut ask_shell,
-                        RunLimits::from_limits(&limits),
-                        &CTRL_C,
-                    )
-                    .granted(grants.shell),
-                )
-                .with(UpdatePlan),
-            limits: limits.clone(),
-            stop: &CTRL_C,
-        };
-        let model = config.model.as_str();
-        let mut save = |history: &History| match &session {
+                .granted(grants.shell),
+            )
+            .with(UpdatePlan),
+        limits: limits.clone(),
+        stop: &CTRL_C,
+    };
+    let mut runner = Runner {
+        agent,
+        history,
+        budget: &budget,
+        session,
+        config: &config,
+        stats: cli.stats,
+        clean_answers: cli.task.is_none() && io::stdout().is_terminal(),
+    };
+    match &cli.task {
+        Some(task) => match runner.run(task) {
+            Outcome::Answer(_) => EXIT_ANSWER,
+            Outcome::Stopped(stop) => exit_code(&stop),
+        },
+        None => interactive::run(&mut runner),
+    }
+}
+
+/// The agent and the conversation it works on, for one task or several.
+struct Runner<'a> {
+    agent: Agent<'a>,
+    history: History,
+    budget: &'a WriteBudget,
+    session: Option<Session>,
+    config: &'a Config,
+    stats: bool,
+    /// Control characters in answers are shown as `?` (D45).
+    clean_answers: bool,
+}
+
+impl Runner<'_> {
+    /// Runs `task` and prints everything about it: the events, the answer, why it stopped,
+    /// what its plan left open and its stats.
+    fn run(&mut self, task: &str) -> Outcome {
+        self.budget.reset();
+        let session = self.session.as_ref();
+        let model = self.config.model.as_str();
+        let mut save = |history: &History| match session {
             Some(s) => s.save(model, history),
             None => Ok(()),
         };
+        // The last valid plan of this task, for what is left at the end (D33).
+        let mut plan: Option<Plan> = None;
         // The first save failure is reported; repeats would only repeat it.
         let mut save_failed = false;
-        let mut on_event = |event: Event| match event {
-            Event::SaveFailed { error } => {
-                if !save_failed {
-                    save_failed = true;
-                    let name = session.as_ref().map(|s| s.name.as_str()).unwrap_or("");
-                    eprintln!("{}", save_failed_line(name, error));
-                }
+        // The terminal shows `^C` where the cursor was: the next line of ours starts anew.
+        let mut on_new_line = false;
+        let mut leave_interrupted_line = || {
+            if CTRL_C.is_raised() && !on_new_line {
+                on_new_line = true;
+                eprintln!();
             }
-            Event::ToolCall {
-                step,
-                name: UPDATE_PLAN,
-                arguments,
-            } if let Some(new) = parse_plan(arguments) => {
-                eprintln!("{}", plan_lines(step, &new));
-                plan = Some(new);
-            }
-            other => print_event(other),
         };
-        agent.run(&mut history, &cli.task, &mut on_event, &mut save)
-    };
-
-    let code = match outcome {
-        Outcome::Answer(_) => EXIT_ANSWER,
-        Outcome::Stopped(stop) => {
-            eprintln!("{}", stopped_line(&stop));
-            if let StopReason::Api(ApiError::Unreachable { .. }) = stop {
-                eprintln!("{}", unreachable_hint(&config.base_url));
+        let mut on_event = |event: Event| {
+            leave_interrupted_line();
+            match event {
+                Event::SaveFailed { error } => {
+                    if !save_failed {
+                        save_failed = true;
+                        let name = session.map(|s| s.name.as_str()).unwrap_or("");
+                        eprintln!("{}", save_failed_line(name, error));
+                    }
+                }
+                Event::ToolCall {
+                    step,
+                    name: UPDATE_PLAN,
+                    arguments,
+                } if let Some(new) = parse_plan(arguments) => {
+                    eprintln!("{}", plan_lines(step, &new));
+                    plan = Some(new);
+                }
+                other => print_event(other, self.clean_answers),
             }
-            exit_code(&stop)
+        };
+        let (outcome, stats) = self
+            .agent
+            .run(&mut self.history, task, &mut on_event, &mut save);
+        leave_interrupted_line();
+
+        if let Outcome::Stopped(stop) = &outcome {
+            eprintln!("{}", stopped_line(stop));
+            if let StopReason::Api(ApiError::Unreachable { .. }) = stop {
+                eprintln!("{}", unreachable_hint(&self.config.base_url));
+            }
         }
-    };
-    if let Some(left) = plan.as_ref().and_then(plan_left) {
-        eprintln!("{left}");
+        if let Some(left) = plan.as_ref().and_then(plan_left) {
+            eprintln!("{left}");
+        }
+        if self.stats {
+            eprintln!("rig: {}", stats_line(&stats, peak_memory()));
+        }
+        outcome
     }
-    if cli.stats {
-        eprintln!("rig: {}", stats_line(&stats, peak_memory()));
-    }
-    code
 }
 
 /// The session `name` in `$HOME/.local/state/rig/sessions`, loaded if its file exists, and
@@ -236,16 +291,17 @@ struct Cli {
     grants: Grants,
     stats: bool,
     session: Option<SessionName>,
-    task: String,
+    /// `None` starts the interactive mode.
+    task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Parsed {
-    Run(Cli),
+    Run(Box<Cli>),
     Help,
 }
 
-/// Parses the flags and the one task argument, starting from `limits`. Flags take their
+/// Parses the flags and the task argument, if any, starting from `limits`. Flags take their
 /// value as the next argument or after `=`; `--` ends the flags.
 fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<Parsed, String> {
     let mut cli = Cli {
@@ -253,19 +309,18 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
         grants: Grants::default(),
         stats: false,
         session: None,
-        task: String::new(),
+        task: None,
     };
-    let mut task: Option<String> = None;
     let mut args = args.into_iter();
     let mut flags_done = false;
     while let Some(arg) = args.next() {
         if flags_done || !arg.starts_with('-') || arg == "-" {
-            if task.is_some() {
+            if cli.task.is_some() {
                 return Err(format!(
                     "unexpected argument `{arg}`: give the task as one argument, in quotes"
                 ));
             }
-            task = Some(arg);
+            cli.task = Some(arg);
             continue;
         }
         let (flag, inline) = match arg.split_once('=') {
@@ -309,12 +364,10 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
             _ => return Err(format!("unknown option `{arg}`")),
         }
     }
-    match task {
-        Some(t) if !t.trim().is_empty() => cli.task = t,
-        Some(_) => return Err("the task is empty".to_owned()),
-        None => return Err("no task given".to_owned()),
+    if cli.task.as_ref().is_some_and(|t| t.trim().is_empty()) {
+        return Err("the task is empty".to_owned());
     }
-    Ok(Parsed::Run(cli))
+    Ok(Parsed::Run(Box::new(cli)))
 }
 
 /// 3 for a guard, 4 for an API error.
@@ -361,7 +414,8 @@ impl Confirm for TerminalConfirm {
     }
 }
 
-/// What the answer means. Without a line typed, the question's own line is ended first.
+/// What the answer means. At the end of input the question's own line is ended first; after
+/// Ctrl-C `Runner::run` does that.
 fn decision(answer: io::Result<Answer>) -> Decision {
     match answer {
         Ok(Answer::Yes) => Decision::Yes,
@@ -370,10 +424,7 @@ fn decision(answer: io::Result<Answer>) -> Decision {
             eprintln!();
             Decision::No
         }
-        Ok(Answer::Interrupted) => {
-            eprintln!();
-            Decision::Interrupted
-        }
+        Ok(Answer::Interrupted) => Decision::Interrupted,
         Err(e) => {
             eprintln!("\nrig: cannot read an answer, so it is a no: {e}");
             Decision::No
@@ -391,7 +442,7 @@ mod tests {
 
     fn cli(args: &[&str]) -> Cli {
         match parse(args) {
-            Ok(Parsed::Run(c)) => c,
+            Ok(Parsed::Run(c)) => *c,
             other => panic!("{args:?}: {other:?}"),
         }
     }
@@ -399,7 +450,7 @@ mod tests {
     #[test]
     fn defaults() {
         let c = cli(&["list the files"]);
-        assert_eq!(c.task, "list the files");
+        assert_eq!(c.task.as_deref(), Some("list the files"));
         assert_eq!(c.limits, Limits::default());
         assert!(!c.stats);
     }
@@ -419,7 +470,7 @@ mod tests {
         assert_eq!(c.limits.max_tokens, 1000);
         assert_eq!(c.limits.max_time, Duration::from_secs(60));
         assert!(c.stats);
-        assert_eq!(c.task, "do it");
+        assert_eq!(c.task.as_deref(), Some("do it"));
         // The flags change only their own limits.
         let d = Limits::default();
         assert_eq!(
@@ -430,8 +481,8 @@ mod tests {
 
     #[test]
     fn flags_after_the_task_and_double_dash() {
-        assert_eq!(cli(&["task", "--stats"]).task, "task");
-        assert_eq!(cli(&["--", "--stats"]).task, "--stats");
+        assert_eq!(cli(&["task", "--stats"]).task.as_deref(), Some("task"));
+        assert_eq!(cli(&["--", "--stats"]).task.as_deref(), Some("--stats"));
     }
 
     #[test]
@@ -457,8 +508,8 @@ mod tests {
         // The flag changes nothing else.
         let c = cli(&["--yes=all", "task"]);
         assert_eq!(
-            (c.limits, c.stats, c.task.as_str()),
-            (Limits::default(), false, "task")
+            (c.limits, c.stats, c.task.as_deref()),
+            (Limits::default(), false, Some("task"))
         );
     }
 
@@ -485,8 +536,8 @@ mod tests {
 
     #[test]
     fn missing_task() {
-        assert_eq!(parse(&[]).unwrap_err(), "no task given");
-        assert_eq!(parse(&["--stats"]).unwrap_err(), "no task given");
+        assert_eq!(cli(&[]).task, None);
+        assert!(cli(&["--stats"]).task.is_none() && cli(&["--stats"]).stats);
         assert_eq!(parse(&["  "]).unwrap_err(), "the task is empty");
     }
 
