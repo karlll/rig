@@ -3,12 +3,12 @@ id: "0b490b1b-e206-40c1-af0e-ef2c89d4be26"
 number: 38
 title: "Interrupted model calls pile up in memory"
 createdAt: "2026-12-13T14:21:06.696348Z"
-updatedAt: "2026-12-13T16:19:27.185829Z"
+updatedAt: "2026-12-13T16:21:13.241091Z"
 assignees: []
 categories:
 - "standalone"
 - "platform"
-priority: "low"
+priority: "medium"
 order: 7
 ---
 
