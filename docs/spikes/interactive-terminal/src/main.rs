@@ -38,6 +38,9 @@ mod os {
             libc::pthread_sigmask(libc::SIG_BLOCK, &s, std::ptr::null_mut());
         }
     }
+    pub fn pause(d: Duration) {
+        thread::sleep(d);
+    }
     pub fn readable(wait: Duration) -> bool {
         let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
         unsafe { libc::poll(&mut p, 1, wait.as_millis() as i32) > 0 }
@@ -75,6 +78,11 @@ mod os {
     }
     pub fn block() {
         signal::block(SigSet::of(&[Signal::INT])).unwrap();
+    }
+    /// Not `thread::sleep`: wasi-libc reports an interrupted sleep as ENOTSUP, and std
+    /// panics on it. A signal ends this one early.
+    pub fn pause(d: Duration) {
+        let _ = poll(&mut [], Some(d));
     }
     pub fn readable(wait: Duration) -> bool {
         poll(&mut [PollFd::new(0, Interest::Read)], Some(wait)).is_ok_and(|n| n > 0)
@@ -146,9 +154,9 @@ fn wait_for_worker(mask: bool) {
             noticed = Some(start.elapsed());
             break;
         }
-        thread::sleep(SLICE);
+        os::pause(SLICE);
     }
-    thread::sleep(SLICE * 2);
+    os::pause(SLICE * 2);
     worker = worker.or(rx.try_recv().ok());
     eprintln!(
         "  noticed: {noticed:?}; the worker's read: {}; the child is alive: {}",
@@ -159,7 +167,7 @@ fn wait_for_worker(mask: bool) {
         os::alive(pgid)
     );
     os::kill(pgid);
-    thread::sleep(SLICE * 4);
+    os::pause(SLICE * 4);
     eprintln!("  after the kill, the child's group is alive: {}", os::alive(pgid));
 }
 
@@ -201,7 +209,7 @@ fn main() {
         eprintln!("{part}. Typed ahead. Within 5 s type `y` and Enter, then `y` without Enter.");
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
-            thread::sleep(SLICE);
+            os::pause(SLICE);
         }
         if all {
             os::discard_input();

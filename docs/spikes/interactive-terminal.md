@@ -1,6 +1,6 @@
 # Spike: the terminal and Ctrl-C in an interactive mode
 
-Status: **macOS done, waos open** (Karl runs it), 2026-12-12.
+Status: **macOS done, waos partly** (Karl runs it), 2026-12-13.
 
 ## Question
 
@@ -26,8 +26,8 @@ From waos v0.5.5's source and documents (`docs/waos-doc/08-files-and-tty.md`,
 - There is no `tcflush`. Clearing `ICANON` releases the half-typed line as readable bytes.
 - A line holds at most 4 095 typed bytes.
 
-From Rust's `std`: `thread::sleep` sleeps on after `EINTR`, and `BufRead::read_line` retries
-on it, so the prompt needs a plain `read`.
+From Rust's `std`: `BufRead::read_line` retries on `EINTR`, so the prompt needs a plain
+`read`.
 
 ## Code
 
@@ -49,8 +49,21 @@ macOS, 2026-12-12, run by the agent in a pseudo-terminal:
 | 4a Dropping only the finished lines | **Not safe**: a `y` typed without Enter stayed in the terminal, and Enter alone at the question then answered `y` |
 | 4b Dropping all input (`tcflush`) | Safe: the same keys answer with an empty line, which is a no |
 
-waos: open.
+waos, run by Karl:
+
+| Part | Result |
+|---|---|
+| 1 | As on macOS: Ctrl-C clears the half-typed line, a paste of three lines is one task, Ctrl-D is the end of input |
+| 2 Ctrl-C while waiting, first run | **Panic** in `std::thread::sleep` on the main thread: `left: 58, right: 27` |
+| 2 to 4, second run | open |
+
+The panic: wasi-libc's `clock_nanosleep` returns `ENOTSUP` (58) for every failed
+`poll_oneoff`, an interrupted one included, and `std` accepts only `EINTR` (27). So a waos
+program that catches a signal must not call `thread::sleep` on a thread that can take it.
+The spike now waits with `waos::poll::poll` and a timeout, which returns `EINTR`. rig has two
+such sleeps on its main thread: `supervise` (`src/platform/mod.rs`) and the waits between
+attempts (`src/client.rs`). Both must go through the platform before rig catches Ctrl-C.
 
 ## Verdict
 
-Open until the waos run.
+Open until the second waos run.
