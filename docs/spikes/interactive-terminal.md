@@ -1,6 +1,6 @@
 # Spike: the terminal and Ctrl-C in an interactive mode
 
-Status: **macOS done, waos partly** (Karl runs it), 2026-12-13.
+Status: **done**, 2026-12-13. macOS by the agent, waos by Karl.
 
 ## Question
 
@@ -55,15 +55,32 @@ waos, run by Karl:
 |---|---|
 | 1 | As on macOS: Ctrl-C clears the half-typed line, a paste of three lines is one task, Ctrl-D is the end of input |
 | 2 Ctrl-C while waiting, first run | **Panic** in `std::thread::sleep` on the main thread: `left: 58, right: 27` |
-| 2 to 4, second run | open |
+| 2, 3 Ctrl-C while waiting, second run | As on macOS: noticed by the main thread, the worker's read stayed blocked masked or not, the child lived until it was killed |
+| 4a Dropping only the finished lines | **Not safe**, as on macOS: Enter alone answered `y` |
+| 4b Dropping all input (canonical mode off, read, on) | Safe: the same keys answer with an empty line; the shell's prompt came back afterwards |
+
+After the kill in parts 2 and 3 the group still counted as alive. That is the spike's check:
+in waos a killed child stays in its group as a zombie until its parent waits for it
+(`kernel/src/proc.rs`), and the spike never does. rig's `supervise` does. The spike did not
+check separately that the child had ended.
 
 The panic: wasi-libc's `clock_nanosleep` returns `ENOTSUP` (58) for every failed
 `poll_oneoff`, an interrupted one included, and `std` accepts only `EINTR` (27). So a waos
 program that catches a signal must not call `thread::sleep` on a thread that can take it.
-The spike now waits with `waos::poll::poll` and a timeout, which returns `EINTR`. rig has two
+waos has a card for it (#110 on its board). The spike now waits with `waos::poll::poll` and a timeout, which returns `EINTR`. rig has two
 such sleeps on its main thread: `supervise` (`src/platform/mod.rs`) and the waits between
 attempts (`src/client.rs`). Both must go through the platform before rig catches Ctrl-C.
 
 ## Verdict
 
-Open until the second waos run.
+All three questions have an answer that works on both targets:
+
+1. **Ctrl-C can stop a task and leave rig running.** A handler sets a flag; the main thread
+   waits in short slices and checks it; the prompt uses a plain `read`. In waos no
+   `thread::sleep` on the main thread. Commands stay in their own process group, so rig ends
+   them itself.
+2. **Earlier input can be kept from a question,** but only by dropping the half-typed line as
+   well: `tcflush` on macOS, canonical mode off and on again in waos.
+3. **A paste can be one task:** lines that arrive within 50 ms of each other belong together.
+
+Not tried: an HTTP call as the blocked worker (a pipe read stood in for it).
