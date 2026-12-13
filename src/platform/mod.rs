@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::interrupt::Interrupt;
+
 /// Limits on one HTTP call.
 #[derive(Debug, Clone)]
 pub struct HttpLimits {
@@ -57,34 +59,101 @@ pub struct RunOutput {
     pub stderr_truncated: bool,
     /// The timeout ended the command.
     pub timed_out: bool,
+    /// The user's interrupt ended the command.
+    pub interrupted: bool,
 }
 
 pub trait Platform {
     /// POST `body` to `url`. Any HTTP status is a `Reply`; only transport failures and
-    /// the timeout (`io::ErrorKind::TimedOut`) are errors.
+    /// the timeout (`io::ErrorKind::TimedOut`) are errors, and `stop`
+    /// (`io::ErrorKind::Interrupted`), which abandons the call: the server may still
+    /// finish it.
     fn post(
         &self,
         url: &str,
         headers: &[(&str, &str)],
         body: &[u8],
         limits: &HttpLimits,
+        stop: &Interrupt,
     ) -> io::Result<Reply>;
 
     /// Run `<shell> -c <command>` in its own process group, stdin from /dev/null. The
     /// shell is [`SHELL`]: `/bin/sh` on macOS and `/bin/hush` in waos (D17). When the shell
     /// exits, or at the timeout, the whole group is killed, so nothing the command started
     /// outlives it. Returns within about `limits.timeout` plus [`READER_GRACE`]. An error
-    /// means the shell did not start.
-    fn run_shell(&self, command: &str, limits: &RunLimits) -> io::Result<RunOutput>;
+    /// means the shell did not start. `stop` ends the command as the timeout does.
+    fn run_shell(
+        &self,
+        command: &str,
+        limits: &RunLimits,
+        stop: &Interrupt,
+    ) -> io::Result<RunOutput>;
 }
+
+/// What Ctrl-C raises, once [`catch_interrupt`] has been called. Only the program itself
+/// names it; everything else is given an `&Interrupt`.
+pub static CTRL_C: Interrupt = Interrupt::new();
 
 /// How long the readers of a finished command may take to reach the end of its output.
 /// A reader still blocked after that (a process that left the group holds a pipe) is
 /// abandoned, with what it had read so far, and its stream counts as truncated.
 pub const READER_GRACE: Duration = Duration::from_secs(1);
 
-/// How often a running command is checked for exit.
+/// How often a running command is checked for exit, and every wait for an interrupt.
 const POLL: Duration = Duration::from_millis(20);
+
+/// Waits `d`, or less when `stop` is raised. The one way to sleep on the main thread: in
+/// waos a signal makes `thread::sleep` panic (docs/waos.md § 4).
+pub fn pause(d: Duration, stop: &Interrupt) {
+    let start = Instant::now();
+    while !stop.is_raised() {
+        let left = d.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return;
+        }
+        nap(POLL.min(left));
+    }
+}
+
+/// Runs `work` on a thread and waits for its result. After `timeout`, or when `stop` is
+/// raised, the thread is abandoned and the error is `TimedOut` or `Interrupted`; its result
+/// then goes nowhere.
+///
+/// The wait is made of short naps and not of one `recv_timeout`: in waos a signal handler
+/// runs only when the thread makes a system call, which waiting on a channel is not.
+pub(crate) fn wait_for<T: Send + 'static>(
+    timeout: Duration,
+    stop: &Interrupt,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let start = Instant::now();
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("rig-wait".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })?;
+    // From 1 ms up to POLL, so that a quick result is not waited for longer than it took.
+    let mut slice = Duration::from_millis(1);
+    loop {
+        match rx.try_recv() {
+            Ok(result) => return result,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err(io::Error::other("the thread ended without a result"));
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if stop.is_raised() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+        }
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+        }
+        nap(slice.min(left));
+        slice = (slice * 2).min(POLL);
+    }
+}
 
 /// A started shell, as `supervise` needs it.
 pub(crate) trait Process {
@@ -154,13 +223,14 @@ fn take_capture(
 }
 
 /// Runs a started shell to its end within `limits`: captures both streams (capped), polls
-/// for exit, and kills the process group when the shell exits or at the timeout. Every
-/// wait here is bounded.
+/// for exit, and kills the process group when the shell exits, at the timeout or when
+/// `stop` is raised. Every wait here is bounded.
 pub(crate) fn supervise(
     process: &mut impl Process,
     stdout: impl io::Read + Send + 'static,
     stderr: impl io::Read + Send + 'static,
     limits: &RunLimits,
+    stop: &Interrupt,
 ) -> io::Result<RunOutput> {
     let start = Instant::now();
     let out = spawn_reader(stdout, limits.max_output);
@@ -176,6 +246,7 @@ pub(crate) fn supervise(
     };
 
     let mut timed_out = false;
+    let mut interrupted = false;
     loop {
         if process.poll_exited()? {
             // Nothing the command started outlives it: a background job would otherwise
@@ -190,7 +261,12 @@ pub(crate) fn supervise(
             process.kill_group()?;
             break;
         }
-        thread::sleep(POLL.min(limits.timeout - elapsed));
+        if stop.is_raised() {
+            interrupted = true;
+            process.kill_group()?;
+            break;
+        }
+        nap(POLL.min(limits.timeout - elapsed));
     }
     let status = process.wait()?;
 
@@ -198,12 +274,17 @@ pub(crate) fn supervise(
     let (stdout, stdout_truncated) = take_capture(&out.0, &out.1, deadline);
     let (stderr, stderr_truncated) = take_capture(&err.0, &err.1, deadline);
     Ok(RunOutput {
-        status: if timed_out { None } else { status },
+        status: if timed_out || interrupted {
+            None
+        } else {
+            status
+        },
         stdout,
         stderr,
         stdout_truncated,
         stderr_truncated,
         timed_out,
+        interrupted,
     })
 }
 
@@ -221,16 +302,65 @@ pub(crate) fn read_capped(r: impl io::Read, max: usize) -> io::Result<(Vec<u8>, 
 #[cfg(not(target_os = "wasi"))]
 mod native;
 #[cfg(not(target_os = "wasi"))]
-pub use native::{Native as Host, SHELL, SHELL_KIND, peak_memory};
+use native::nap;
+#[cfg(not(target_os = "wasi"))]
+pub use native::{Native as Host, SHELL, SHELL_KIND, catch_interrupt, peak_memory};
 
 #[cfg(target_os = "wasi")]
 mod waos_impl;
 #[cfg(target_os = "wasi")]
-pub use waos_impl::{SHELL, SHELL_KIND, Waos as Host, peak_memory};
+use waos_impl::nap;
+#[cfg(target_os = "wasi")]
+pub use waos_impl::{SHELL, SHELL_KIND, Waos as Host, catch_interrupt, peak_memory};
 
 #[cfg(test)]
 mod tests {
-    use super::read_capped;
+    use super::{pause, read_capped, wait_for};
+    use crate::interrupt::Interrupt;
+    use std::io;
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pause_lasts_its_time_and_a_raised_flag_ends_it() {
+        let stop = Interrupt::new();
+        let start = Instant::now();
+        pause(Duration::from_millis(50), &stop);
+        assert!(start.elapsed() >= Duration::from_millis(50));
+
+        stop.raise();
+        let start = Instant::now();
+        pause(Duration::from_secs(30), &stop);
+        // Far below the 30 s; not tighter, for a loaded machine.
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn wait_for_gives_the_result_the_timeout_or_the_interrupt() {
+        let stop = Arc::new(Interrupt::new());
+        let long = Duration::from_secs(30);
+        assert_eq!(wait_for(long, &stop, || Ok(7)).unwrap(), 7);
+        let e = wait_for(long, &stop, || Err::<(), _>(io::Error::other("no"))).unwrap_err();
+        assert_eq!(e.to_string(), "no");
+
+        let hang = || {
+            thread::sleep(Duration::from_secs(10));
+            Ok(())
+        };
+        let start = Instant::now();
+        let e = wait_for(Duration::from_millis(50), &stop, hang).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+
+        let raise = Arc::clone(&stop);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            raise.raise();
+        });
+        let e = wait_for(long, &stop, hang).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn read_capped_keeps_exactly_max() {

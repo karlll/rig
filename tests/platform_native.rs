@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rig::interrupt::Interrupt;
 use rig::platform::{Host, HttpLimits, Platform};
 
 /// Read one request's head and its `content-length` body, so the client is not cut off
@@ -53,6 +54,7 @@ fn post_truncates_a_body_over_max_body() {
             &[("content-type", "application/json")],
             b"{}",
             &limits,
+            &Interrupt::new(),
         )
         .unwrap();
     assert_eq!(reply.status, 200);
@@ -78,7 +80,13 @@ fn post_keeps_a_body_of_exactly_max_body_and_any_status() {
         max_body: 5,
     };
     let reply = Host
-        .post(&format!("http://{addr}/"), &[], b"{}", &limits)
+        .post(
+            &format!("http://{addr}/"),
+            &[],
+            b"{}",
+            &limits,
+            &Interrupt::new(),
+        )
         .unwrap();
     assert_eq!(reply.status, 503);
     assert!(!reply.truncated);
@@ -106,7 +114,13 @@ fn post_times_out_when_the_server_never_answers() {
     };
     let start = Instant::now();
     let err = Host
-        .post(&format!("http://{addr}/"), &[], b"{}", &limits)
+        .post(
+            &format!("http://{addr}/"),
+            &[],
+            b"{}",
+            &limits,
+            &Interrupt::new(),
+        )
         .unwrap_err();
     let elapsed = start.elapsed();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");

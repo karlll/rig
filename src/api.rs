@@ -147,6 +147,8 @@ pub enum ApiError {
     Malformed { detail: String },
     /// A body over `max_response`.
     TooLarge,
+    /// The user stopped the call (D41). It may still be finished and billed.
+    Interrupted,
 }
 
 /// How much of an unparseable body is kept.
@@ -193,6 +195,7 @@ impl ApiError {
                     detail,
                 }
             }
+            Interrupted => ApiError::Interrupted,
             // Refused, and everything else (DNS, TLS, a bad address): retrying does not help.
             _ => ApiError::Unreachable { detail },
         }
@@ -227,6 +230,7 @@ impl fmt::Display for ApiError {
             ApiError::Unreachable { detail } => write!(f, "cannot reach valet: {detail}"),
             ApiError::Malformed { detail } => write!(f, "malformed response: {detail}"),
             ApiError::TooLarge => write!(f, "response too large"),
+            ApiError::Interrupted => write!(f, "interrupted"),
         }
     }
 }

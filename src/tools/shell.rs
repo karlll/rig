@@ -8,29 +8,37 @@ use std::time::{Duration, Instant};
 use super::confirm::{CANNOT_ASK, Confirm, DECLINED, Decision, Request};
 use super::{Output, Tool, string_arg};
 use crate::api::ToolSchema;
+use crate::interrupt::Interrupt;
 use crate::platform::{Platform, RunLimits, RunOutput, SHELL, SHELL_KIND};
 
 /// The tool's name.
 pub const SHELL_TOOL: &str = "shell";
 
+/// How the result of a command that the user's interrupt ended begins.
+const STOPPED: &str = "killed: the user stopped the task";
+
 pub struct ShellTool<'a> {
     platform: &'a dyn Platform,
     confirm: &'a mut dyn Confirm,
     limits: RunLimits,
+    stop: &'a Interrupt,
     granted: bool,
     paused: Duration,
 }
 
 impl<'a> ShellTool<'a> {
+    /// `stop` ends a running command as the timeout does.
     pub fn new(
         platform: &'a dyn Platform,
         confirm: &'a mut dyn Confirm,
         limits: RunLimits,
+        stop: &'a Interrupt,
     ) -> ShellTool<'a> {
         ShellTool {
             platform,
             confirm,
             limits,
+            stop,
             granted: false,
             paused: Duration::ZERO,
         }
@@ -88,10 +96,12 @@ impl Tool for ShellTool<'_> {
             Decision::No => return Output::from(DECLINED.to_owned()),
             Decision::CannotAsk => return Output::from(CANNOT_ASK.to_owned()),
         }
-        Output::from(match self.platform.run_shell(command, &self.limits) {
-            Ok(out) => format_output(&out, self.limits.timeout),
-            Err(e) => format!("error: cannot run {SHELL}: {e}"),
-        })
+        Output::from(
+            match self.platform.run_shell(command, &self.limits, self.stop) {
+                Ok(out) => format_output(&out, self.limits.timeout),
+                Err(e) => format!("error: cannot run {SHELL}: {e}"),
+            },
+        )
     }
 
     fn take_paused(&mut self) -> Duration {
@@ -103,6 +113,7 @@ impl Tool for ShellTool<'_> {
 /// each followed by `[truncated]` when bytes are missing.
 fn format_output(out: &RunOutput, timeout: Duration) -> String {
     let mut text = match (out.timed_out, out.status) {
+        _ if out.interrupted => format!("{STOPPED}\n"),
         (true, _) => format!("killed after {}\n", duration(timeout)),
         (false, Some(code)) => format!("exit status: {code}\n"),
         (false, None) => "killed by a signal\n".to_owned(),
@@ -145,6 +156,8 @@ mod tests {
     use std::cell::RefCell;
     use std::io;
 
+    static NEVER: Interrupt = Interrupt::new();
+
     /// Records the commands it is asked to run and answers each with a copy of `output`.
     struct FakePlatform {
         ran: RefCell<Vec<String>>,
@@ -152,10 +165,17 @@ mod tests {
     }
 
     impl Platform for FakePlatform {
-        fn post(&self, _: &str, _: &[(&str, &str)], _: &[u8], _: &HttpLimits) -> io::Result<Reply> {
+        fn post(
+            &self,
+            _: &str,
+            _: &[(&str, &str)],
+            _: &[u8],
+            _: &HttpLimits,
+            _: &Interrupt,
+        ) -> io::Result<Reply> {
             unreachable!("the shell tool makes no HTTP calls")
         }
-        fn run_shell(&self, command: &str, _: &RunLimits) -> io::Result<RunOutput> {
+        fn run_shell(&self, command: &str, _: &RunLimits, _: &Interrupt) -> io::Result<RunOutput> {
             self.ran.borrow_mut().push(command.to_owned());
             (self.output)()
         }
@@ -195,6 +215,7 @@ mod tests {
             stdout_truncated: false,
             stderr_truncated: false,
             timed_out: false,
+            interrupted: false,
         })
     }
 
@@ -218,7 +239,7 @@ mod tests {
     fn refused_runs_nothing() {
         let p = platform(ok_output);
         let mut c = confirm(&[false]);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         assert_eq!(run(&mut tool, "rm -rf /"), DECLINED);
         assert!(p.ran.borrow().is_empty());
         assert_eq!(c.asked, ["rm -rf /"]);
@@ -229,7 +250,7 @@ mod tests {
         let p = platform(ok_output);
         let mut c = confirm(&[]);
         c.answers.push(Decision::CannotAsk);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         assert_eq!(run(&mut tool, "echo hello"), CANNOT_ASK);
         assert!(p.ran.borrow().is_empty());
         assert_eq!(c.asked, ["echo hello"]);
@@ -239,7 +260,7 @@ mod tests {
     fn accepted_gives_the_formatted_output() {
         let p = platform(ok_output);
         let mut c = confirm(&[true]);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         assert_eq!(
             run(&mut tool, "echo hi; echo err >&2; exit 3"),
             "exit status: 3\nstdout:\nhi\nstderr:\nerr"
@@ -251,7 +272,7 @@ mod tests {
     fn missing_command_asks_nothing() {
         let p = platform(ok_output);
         let mut c = confirm(&[]);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         assert_eq!(
             tool.run(&json!({"cmd": "ls"})).text,
             "error: missing string argument `command`"
@@ -263,7 +284,7 @@ mod tests {
     fn a_shell_that_does_not_start_is_an_error_result() {
         let p = platform(|| Err(io::Error::from(io::ErrorKind::NotFound)));
         let mut c = confirm(&[true]);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         let out = run(&mut tool, "ls");
         assert!(
             out.starts_with(&format!("error: cannot run {SHELL}: ")),
@@ -276,7 +297,7 @@ mod tests {
         let p = platform(ok_output);
         let mut c = confirm(&[true, false]);
         c.delay = Duration::from_millis(30);
-        let mut tool = ShellTool::new(&p, &mut c, LIMITS);
+        let mut tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         run(&mut tool, "a");
         run(&mut tool, "b");
         let paused = tool.take_paused();
@@ -289,8 +310,8 @@ mod tests {
         let p = platform(ok_output);
         let mut c = confirm(&[true]);
         c.delay = Duration::from_millis(20);
-        let mut r =
-            crate::tools::Registry::with_file_tools(16384).with(ShellTool::new(&p, &mut c, LIMITS));
+        let mut r = crate::tools::Registry::with_file_tools(16384)
+            .with(ShellTool::new(&p, &mut c, LIMITS, &NEVER));
         let call = crate::api::ToolCall {
             id: "c".into(),
             kind: "function".into(),
@@ -308,7 +329,7 @@ mod tests {
     fn schema_names_the_shell_and_requires_command() {
         let p = platform(ok_output);
         let mut c = confirm(&[]);
-        let tool = ShellTool::new(&p, &mut c, LIMITS);
+        let tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER);
         let v = serde_json::to_value(tool.schema()).unwrap();
         assert_eq!(v["type"], "function");
         assert_eq!(v["function"]["name"], "shell");
@@ -322,7 +343,7 @@ mod tests {
     fn a_granted_shell_does_not_promise_a_prompt() {
         let p = platform(ok_output);
         let mut c = confirm(&[]);
-        let tool = ShellTool::new(&p, &mut c, LIMITS).granted(true);
+        let tool = ShellTool::new(&p, &mut c, LIMITS, &NEVER).granted(true);
         let v = serde_json::to_value(tool.schema()).unwrap();
         let d = v["function"]["description"].as_str().unwrap();
         assert!(!d.contains("confirms"), "{d}");
@@ -337,6 +358,7 @@ mod tests {
             stdout_truncated,
             stderr_truncated: false,
             timed_out: false,
+            interrupted: false,
         }
     }
 
@@ -370,6 +392,17 @@ mod tests {
         assert_eq!(
             format_output(&output(b"a\xffb", false), LIMITS.timeout),
             "exit status: 0\nstdout:\na\u{fffd}b\nstderr: (empty)"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_command_says_that_the_user_stopped_it() {
+        let mut out = ok_output().unwrap();
+        out.status = None;
+        out.interrupted = true;
+        assert_eq!(
+            format_output(&out, Duration::from_secs(30)),
+            "killed: the user stopped the task\nstdout:\nhi\nstderr:\nerr"
         );
     }
 }

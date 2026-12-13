@@ -141,6 +141,11 @@ The `waos` crate has no stability promise of its own: it changes with waos. Pin 
 2. **Native-only crates go in the `cfg(not(target_os = "wasi"))` table**: HTTP clients, TLS, anything that opens sockets or spawns processes. Any one of them in `[dependencies]` breaks the waos build.
 3. **The waos implementation stays thin.** It can only be tested in waos, so keep the logic in the core.
 4. **Call `waos::link_startup()` in the waos build** (in `waos_impl.rs`, or at the top of `main` under `cfg`). Otherwise the program starts in `/` instead of the shell's working directory. It costs nothing.
+   **A program that catches a signal must not call `std::thread::sleep`** on a thread that can
+   take it: wasi-libc reports the interrupted sleep as `ENOTSUP`, and `std` panics on anything
+   but `EINTR` (waos card #110). Use `waos::poll::poll(&mut [], Some(d))`, which returns early
+   with `EINTR`. A handler runs only when a thread returns from a system call, so wait in short
+   naps and not on a channel or a lock. rig's `platform::pause` and `wait_for` do both.
 5. **The network from waos is the browser's `fetch`:**
    - CORS applies. A server that does not allow the page's origin fails the same way as one that is down: `ECONNREFUSED`, which `std` shows as `ConnectionRefused`.
    - For the Anthropic API, send `anthropic-dangerous-direct-browser-access: true`. It is harmless from the native build, so send it from both.

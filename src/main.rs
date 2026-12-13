@@ -13,7 +13,7 @@ use rig::api::ApiError;
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::history::History;
-use rig::platform::{Host, RunLimits, peak_memory};
+use rig::platform::{CTRL_C, Host, RunLimits, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
     CANNOT_ASK, Confirm, DECLINED, Decision, EditFile, Grants, Plan, PlanStep, Policy, Registry,
@@ -121,7 +121,7 @@ fn run() -> u8 {
     let mut plan: Option<Plan> = None;
     let (outcome, stats) = {
         let mut agent = Agent {
-            client: ModelClient::new(&Host, &config, &limits),
+            client: ModelClient::new(&Host, &config, &limits, &CTRL_C),
             tools: Registry::with_file_tools(limits.tool_output)
                 .with(
                     WriteFile::new(&root, &budget, &mut ask_write, limits.max_file)
@@ -132,8 +132,13 @@ fn run() -> u8 {
                         .granted(grants.write),
                 )
                 .with(
-                    ShellTool::new(&Host, &mut ask_shell, RunLimits::from_limits(&limits))
-                        .granted(grants.shell),
+                    ShellTool::new(
+                        &Host,
+                        &mut ask_shell,
+                        RunLimits::from_limits(&limits),
+                        &CTRL_C,
+                    )
+                    .granted(grants.shell),
                 )
                 .with(UpdatePlan),
             limits: limits.clone(),

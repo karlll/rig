@@ -3,16 +3,16 @@
 //!
 //! Every path ends: each attempt's timeout is `min(call_timeout, deadline - now)`, no
 //! attempt starts at or after the deadline, retries and 429 waits are counted, and every
-//! wait is cut short by the deadline.
+//! wait is cut short by the deadline. An interrupt ends a call or a wait at once.
 
 use std::fmt;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::agent::Event;
 use crate::api::{ApiError, ChatRequest, ChatResponse, Message, ToolSchema};
 use crate::config::{Config, Limits};
-use crate::platform::{HttpLimits, Platform};
+use crate::interrupt::Interrupt;
+use crate::platform::{HttpLimits, Platform, pause};
 
 /// The wait before the first retry, the second, and every later one.
 const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
@@ -43,6 +43,7 @@ pub struct ModelClient<'a> {
     max_response: usize,
     max_retries: u32,
     max_rate_waits: u32,
+    stop: &'a Interrupt,
 }
 
 impl fmt::Debug for ModelClient<'_> {
@@ -60,7 +61,13 @@ impl fmt::Debug for ModelClient<'_> {
 }
 
 impl<'a> ModelClient<'a> {
-    pub fn new(platform: &'a dyn Platform, config: &Config, limits: &Limits) -> ModelClient<'a> {
+    /// `stop` ends a call in progress with `ApiError::Interrupted`.
+    pub fn new(
+        platform: &'a dyn Platform,
+        config: &Config,
+        limits: &Limits,
+        stop: &'a Interrupt,
+    ) -> ModelClient<'a> {
         ModelClient {
             platform,
             url: format!("{}/chat/completions", config.base_url.trim_end_matches('/')),
@@ -71,6 +78,7 @@ impl<'a> ModelClient<'a> {
             max_response: limits.max_response,
             max_retries: limits.max_retries,
             max_rate_waits: limits.max_rate_waits,
+            stop,
         }
     }
 
@@ -113,7 +121,10 @@ impl<'a> ModelClient<'a> {
                 timeout: self.call_timeout.min(left),
                 max_body: self.max_response,
             };
-            let err = match self.platform.post(&self.url, &headers, &body, &limits) {
+            let err = match self
+                .platform
+                .post(&self.url, &headers, &body, &limits, self.stop)
+            {
                 Ok(reply) if reply.truncated => return Err(ApiError::TooLarge),
                 Ok(reply) if reply.status == 200 => {
                     let resp = ChatResponse::parse(&reply.body).map_err(|e| self.redact(e))?;
@@ -156,7 +167,10 @@ impl<'a> ModelClient<'a> {
                 wait,
                 reason: &err.to_string(),
             });
-            thread::sleep(wait);
+            pause(wait, self.stop);
+            if self.stop.is_raised() {
+                return Err(ApiError::Interrupted);
+            }
             last = Some(err);
         }
     }
@@ -184,7 +198,7 @@ impl<'a> ModelClient<'a> {
             },
             ApiError::Unreachable { detail } => ApiError::Unreachable { detail: r(detail) },
             ApiError::Malformed { detail } => ApiError::Malformed { detail: r(detail) },
-            e @ (ApiError::RateLimited { .. } | ApiError::TooLarge) => e,
+            e @ (ApiError::RateLimited { .. } | ApiError::TooLarge | ApiError::Interrupted) => e,
         }
     }
 }

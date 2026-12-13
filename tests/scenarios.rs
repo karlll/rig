@@ -15,12 +15,16 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::guards::NUDGE;
 use rig::history::{History, TRIMMED_PREFIX};
+use rig::interrupt::Interrupt;
 use rig::platform::{Host, RunLimits};
 use rig::tools::{
     Confirm, DECLINED, Decision, EditFile, Registry, Request, Root, ShellTool, UPDATE_PLAN,
     UpdatePlan, WriteBudget, WriteFile,
 };
 use serde_json::{Value, json};
+
+/// Never raised.
+static NEVER: Interrupt = Interrupt::new();
 
 /// Answers every question with `answer`, and records each: a command as itself, a file
 /// change as `write <path>` or `edit <path>`.
@@ -100,12 +104,13 @@ fn run_from(
     let started = Instant::now();
     let (outcome, stats) = {
         let mut agent = Agent {
-            client: ModelClient::new(&Host, &config, &limits),
+            client: ModelClient::new(&Host, &config, &limits, &NEVER),
             tools: Registry::with_file_tools(limits.tool_output)
                 .with(ShellTool::new(
                     &Host,
                     &mut confirm,
                     RunLimits::from_limits(&limits),
+                    &NEVER,
                 ))
                 .with(UpdatePlan),
             limits: limits.clone(),
@@ -522,7 +527,7 @@ fn a_file_is_written_then_edited() {
     let (mut ask_write, mut ask_edit) = (&confirm, &confirm);
     let (outcome, _) = {
         let mut agent = Agent {
-            client: ModelClient::new(&Host, &config, &limits),
+            client: ModelClient::new(&Host, &config, &limits, &NEVER),
             tools: Registry::with_file_tools(limits.tool_output)
                 .with(WriteFile::new(
                     &root,

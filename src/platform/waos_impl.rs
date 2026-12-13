@@ -4,14 +4,17 @@
 //! This file can only be exercised inside waos, so it stays thin.
 
 use std::io;
-use std::sync::mpsc;
-use std::thread;
+use std::time::Duration;
 
 use waos::net::HttpRequest;
-use waos::signal::Signal;
+use waos::signal::{self, SigFlags, SigSet, Signal};
 use waos::{Command, Stdio};
 
-use super::{HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise};
+use super::{
+    CTRL_C, HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise,
+    wait_for,
+};
+use crate::interrupt::Interrupt;
 
 /// The shell that runs the `shell` tool's command lines (D17): waos's `/bin/sh` has no
 /// `;`, `&&`, `||`, globbing, `2>` or `$(…)` (`docs/spikes/hush-in-waos.md`).
@@ -25,6 +28,29 @@ pub fn peak_memory() -> Option<u64> {
     Some(core::arch::wasm32::memory_size(0) as u64 * 65536)
 }
 
+/// A short sleep, for `pause` and the other sliced waits; a signal ends it early. Not
+/// `thread::sleep`: wasi-libc reports an interrupted sleep as `ENOTSUP`, on which `std`
+/// panics (docs/spikes/interactive-terminal.md).
+pub(super) fn nap(d: Duration) {
+    let _ = waos::poll::poll(&mut [], Some(d));
+}
+
+fn on_interrupt(_: Signal) {
+    CTRL_C.raise();
+}
+
+/// Clears [`CTRL_C`] and lets the next Ctrl-C raise it, once: the one after that ends rig,
+/// as without this call. A blocked read then fails with `Interrupted`.
+pub fn catch_interrupt() -> io::Result<()> {
+    CTRL_C.clear();
+    signal::set_handler_with(
+        Signal::INT,
+        on_interrupt,
+        SigFlags::RESETHAND,
+        SigSet::EMPTY,
+    )
+}
+
 pub struct Waos;
 
 impl Platform for Waos {
@@ -34,6 +60,7 @@ impl Platform for Waos {
         headers: &[(&str, &str)],
         body: &[u8],
         limits: &HttpLimits,
+        stop: &Interrupt,
     ) -> io::Result<Reply> {
         let mut req = HttpRequest::new("POST", url);
         for (k, v) in headers {
@@ -42,38 +69,26 @@ impl Platform for Waos {
         let req = req.body(body.to_vec());
         let max_body = limits.max_body;
 
-        // `HttpRequest` has no timeout: run it on a thread and wait with one. On timeout
-        // the thread is abandoned; its send into the dropped channel then fails quietly.
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("rig-post".into())
-            .spawn(move || {
-                let result = req.send().and_then(|mut resp| {
-                    let retry_after = resp.header("retry-after").map(str::to_owned);
-                    let (body, truncated) = read_capped(&mut resp, max_body)?;
-                    Ok(Reply {
-                        status: resp.status,
-                        retry_after,
-                        body,
-                        truncated,
-                    })
-                });
-                let _ = tx.send(result);
-            })?;
-
-        match rx.recv_timeout(limits.timeout) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "HTTP request timed out",
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
-                "HTTP request thread ended without a reply",
-            )),
-        }
+        // `HttpRequest` has no timeout and cannot be interrupted.
+        wait_for(limits.timeout, stop, move || {
+            let mut resp = req.send()?;
+            let retry_after = resp.header("retry-after").map(str::to_owned);
+            let (body, truncated) = read_capped(&mut resp, max_body)?;
+            Ok(Reply {
+                status: resp.status,
+                retry_after,
+                body,
+                truncated,
+            })
+        })
     }
 
-    fn run_shell(&self, command: &str, limits: &RunLimits) -> io::Result<RunOutput> {
+    fn run_shell(
+        &self,
+        command: &str,
+        limits: &RunLimits,
+        stop: &Interrupt,
+    ) -> io::Result<RunOutput> {
         let mut child = Command::new(SHELL)
             .arg("-c")
             .arg(command)
@@ -84,7 +99,7 @@ impl Platform for Waos {
             .spawn()?;
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
-        supervise(&mut Shell(child.pid, None), stdout, stderr, limits)
+        supervise(&mut Shell(child.pid, None), stdout, stderr, limits, stop)
     }
 }
 
@@ -103,7 +118,7 @@ impl Process for Shell {
     }
 
     fn kill_group(&mut self) -> io::Result<()> {
-        waos::signal::kill_group(self.0, Signal::KILL)
+        signal::kill_group(self.0, Signal::KILL)
     }
 
     fn wait(&mut self) -> io::Result<Option<i32>> {

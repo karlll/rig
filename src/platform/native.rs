@@ -4,7 +4,14 @@ use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-use super::{HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise};
+use std::thread;
+use std::time::Duration;
+
+use super::{
+    CTRL_C, HttpLimits, Platform, Process, Reply, RunLimits, RunOutput, read_capped, supervise,
+    wait_for,
+};
+use crate::interrupt::Interrupt;
 
 /// The shell that runs the `shell` tool's command lines (D17).
 pub const SHELL: &str = "/bin/sh";
@@ -28,6 +35,35 @@ pub fn peak_memory() -> Option<u64> {
     })
 }
 
+/// A short sleep, for `pause` and the other sliced waits.
+pub(super) fn nap(d: Duration) {
+    thread::sleep(d);
+}
+
+extern "C" fn on_interrupt(_: libc::c_int) {
+    CTRL_C.raise();
+}
+
+/// Clears [`CTRL_C`] and lets the next Ctrl-C raise it, once: the one after that ends rig,
+/// as without this call. A blocked read then fails with `Interrupted`.
+pub fn catch_interrupt() -> io::Result<()> {
+    CTRL_C.clear();
+    // SAFETY: `sigaction` is plain data, the handler only touches an atomic, and no old
+    // action is asked for. No SA_RESTART, so that a blocked read returns.
+    let r = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_interrupt as *const () as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESETHAND;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut())
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub struct Native;
 
 impl Platform for Native {
@@ -37,6 +73,7 @@ impl Platform for Native {
         headers: &[(&str, &str)],
         body: &[u8],
         limits: &HttpLimits,
+        stop: &Interrupt,
     ) -> io::Result<Reply> {
         let mut req = ureq::post(url)
             .config()
@@ -46,29 +83,39 @@ impl Platform for Native {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        let mut resp = req.send(body).map_err(to_io)?;
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let (body, truncated) = read_capped(resp.body_mut().as_reader(), limits.max_body)?;
-        Ok(Reply {
-            status,
-            retry_after,
-            body,
-            truncated,
+        let body = body.to_vec();
+        let max_body = limits.max_body;
+        // `ureq` has a timeout of its own but cannot be interrupted.
+        wait_for(limits.timeout, stop, move || {
+            let mut resp = req.send(&body[..]).map_err(to_io)?;
+            let status = resp.status().as_u16();
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let (body, truncated) = read_capped(resp.body_mut().as_reader(), max_body)?;
+            Ok(Reply {
+                status,
+                retry_after,
+                body,
+                truncated,
+            })
         })
     }
 
-    fn run_shell(&self, command: &str, limits: &RunLimits) -> io::Result<RunOutput> {
-        run_shell(command, limits).map(|(out, _)| out)
+    fn run_shell(
+        &self,
+        command: &str,
+        limits: &RunLimits,
+        stop: &Interrupt,
+    ) -> io::Result<RunOutput> {
+        run_shell(command, limits, stop).map(|(out, _)| out)
     }
 }
 
 /// `run_shell`, and the shell's pid, which is also its process group's id.
-fn run_shell(command: &str, limits: &RunLimits) -> io::Result<(RunOutput, u32)> {
+fn run_shell(command: &str, limits: &RunLimits, stop: &Interrupt) -> io::Result<(RunOutput, u32)> {
     let mut child = Command::new(SHELL)
         .arg("-c")
         .arg(command)
@@ -80,7 +127,7 @@ fn run_shell(command: &str, limits: &RunLimits) -> io::Result<(RunOutput, u32)> 
     let pid = child.id();
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let out = supervise(&mut Shell(child), stdout, stderr, limits)?;
+    let out = supervise(&mut Shell(child), stdout, stderr, limits, stop)?;
     Ok((out, pid))
 }
 
@@ -154,7 +201,12 @@ mod tests {
 
     #[test]
     fn status_and_both_streams() {
-        let (out, _) = run_shell("echo hi; echo err >&2; exit 3", &limits(10_000, 1000)).unwrap();
+        let (out, _) = run_shell(
+            "echo hi; echo err >&2; exit 3",
+            &limits(10_000, 1000),
+            &Interrupt::new(),
+        )
+        .unwrap();
         assert_eq!(out.status, Some(3));
         assert_eq!(out.stdout, b"hi\n");
         assert_eq!(out.stderr, b"err\n");
@@ -163,7 +215,12 @@ mod tests {
 
     #[test]
     fn output_is_capped_and_the_rest_drained() {
-        let (out, _) = run_shell("yes | head -c 100000", &limits(10_000, 1000)).unwrap();
+        let (out, _) = run_shell(
+            "yes | head -c 100000",
+            &limits(10_000, 1000),
+            &Interrupt::new(),
+        )
+        .unwrap();
         assert_eq!(out.status, Some(0));
         assert_eq!(out.stdout.len(), 1000);
         assert!(out.stdout_truncated);
@@ -172,7 +229,7 @@ mod tests {
 
     #[test]
     fn output_of_exactly_the_cap_is_not_truncated() {
-        let (out, _) = run_shell("printf 12345", &limits(10_000, 5)).unwrap();
+        let (out, _) = run_shell("printf 12345", &limits(10_000, 5), &Interrupt::new()).unwrap();
         assert_eq!(
             (out.stdout.as_slice(), out.stdout_truncated),
             (&b"12345"[..], false)
@@ -181,14 +238,16 @@ mod tests {
 
     #[test]
     fn stdin_is_empty() {
-        let (out, _) = run_shell("cat; echo done", &limits(10_000, 100)).unwrap();
+        let (out, _) =
+            run_shell("cat; echo done", &limits(10_000, 100), &Interrupt::new()).unwrap();
         assert_eq!(out.stdout, b"done\n");
     }
 
     #[test]
     fn timeout_kills_the_whole_group() {
         let start = Instant::now();
-        let (out, pgid) = run_shell("sleep 30 & sleep 30", &limits(1000, 100)).unwrap();
+        let (out, pgid) =
+            run_shell("sleep 30 & sleep 30", &limits(1000, 100), &Interrupt::new()).unwrap();
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "{:?}",
@@ -200,8 +259,32 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupt_kills_the_whole_group() {
+        let stop = Interrupt::new();
+        let start = Instant::now();
+        let (out, pgid) = thread::scope(|s| {
+            s.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                stop.raise();
+            });
+            run_shell(
+                "echo early; sleep 30 & sleep 30",
+                &limits(20_000, 100),
+                &stop,
+            )
+            .unwrap()
+        });
+        // Far below the 20 s timeout; not tighter, for a loaded machine.
+        assert!(start.elapsed() < Duration::from_secs(5), "{out:?}");
+        assert!(out.interrupted && !out.timed_out);
+        assert_eq!(out.status, None);
+        assert_eq!(out.stdout, b"early\n");
+        assert!(group_gone(pgid), "process group {pgid} still alive");
+    }
+
+    #[test]
     fn a_signal_gives_no_status() {
-        let (out, _) = run_shell("kill -9 $$", &limits(10_000, 100)).unwrap();
+        let (out, _) = run_shell("kill -9 $$", &limits(10_000, 100), &Interrupt::new()).unwrap();
         assert_eq!(out.status, None);
         assert!(!out.timed_out);
     }
@@ -224,7 +307,12 @@ mod tests {
     fn a_background_job_does_not_outlive_its_command() {
         // The shell exits at once; `sleep` would keep running and hold the pipes.
         let start = Instant::now();
-        let (out, pgid) = run_shell("echo early; sleep 30 &", &limits(10_000, 100)).unwrap();
+        let (out, pgid) = run_shell(
+            "echo early; sleep 30 &",
+            &limits(10_000, 100),
+            &Interrupt::new(),
+        )
+        .unwrap();
         let elapsed = start.elapsed();
         // Well before the 10 s timeout and the 30 s sleep. Not tighter: under the full
         // suite's load, starting a shell can take a while. A job that held the pipes

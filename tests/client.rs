@@ -10,8 +10,12 @@ use rig::agent::Event;
 use rig::api::{ApiError, ChatRequest, ChatResponse, Message, ToolSchema};
 use rig::client::{CallCost, ModelClient};
 use rig::config::{Config, Limits};
+use rig::interrupt::Interrupt;
 use rig::platform::Host;
 use serde_json::json;
+
+/// Never raised.
+static NEVER: Interrupt = Interrupt::new();
 
 const KEY: &str = "valet-test-token-8f3a";
 const MODEL: &str = "test/model";
@@ -46,7 +50,7 @@ struct Outcome {
 }
 
 fn call_with(base_url: String, limits: &Limits, deadline: Duration) -> Outcome {
-    let client = ModelClient::new(&Host, &config(base_url), limits);
+    let client = ModelClient::new(&Host, &config(base_url), limits, &NEVER);
     let mut events = Vec::new();
     let start = Instant::now();
     let result = client.call(
@@ -335,7 +339,53 @@ fn the_client_debug_hides_the_key() {
         &Host,
         &config("http://127.0.0.1:1/v1".into()),
         &Limits::default(),
+        &NEVER,
     );
     let s = format!("{client:?}");
     assert!(!s.contains(KEY), "{s}");
+}
+
+/// One call with `stop` raised after 300 ms.
+fn interrupted_call(fake: &FakeModel) -> (ApiError, Vec<String>) {
+    let stop = Interrupt::new();
+    let config = config(fake.base_url());
+    let client = ModelClient::new(&Host, &config, &Limits::default(), &stop);
+    let mut events = Vec::new();
+    let start = Instant::now();
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.raise();
+        });
+        client.call(
+            &messages(),
+            &tools(),
+            start + Duration::from_secs(60),
+            &mut |e| events.push(format!("{e:?}")),
+        )
+    });
+    // Far below what is waited for (10 s); not tighter, for a loaded machine.
+    assert!(start.elapsed() < Duration::from_secs(5));
+    (result.map(|_| ()).unwrap_err(), events)
+}
+
+#[test]
+fn an_interrupt_ends_a_hanging_call_without_a_retry() {
+    let fake = FakeModel::start(vec![Scripted::Hang(Duration::from_secs(10)), answer("ok")]);
+    let (error, events) = interrupted_call(&fake);
+    assert_eq!(error, ApiError::Interrupted);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn an_interrupt_ends_the_wait_before_a_retry() {
+    let fake = FakeModel::start(vec![
+        valet_error(429, "rate_limited").header("retry-after", "10"),
+        answer("ok"),
+    ]);
+    let (error, events) = interrupted_call(&fake);
+    assert_eq!(error, ApiError::Interrupted);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(fake.requests().len(), 1, "no attempt after the interrupt");
 }

@@ -13,6 +13,7 @@ use std::fs;
 use rig::agent::{Agent, Outcome};
 use rig::client::ModelClient;
 use rig::config::{Config, Limits};
+use rig::interrupt::Interrupt;
 use rig::platform::{Host, RunLimits};
 use rig::tools::{Confirm, Decision, Registry, Request, ShellTool};
 
@@ -24,6 +25,9 @@ impl Confirm for Refuse {
         Decision::No
     }
 }
+
+/// Never raised.
+static NEVER: Interrupt = Interrupt::new();
 
 #[test]
 #[ignore = "calls a real model through valet; run with --ignored real_model"]
@@ -50,11 +54,12 @@ fn real_model_reads_a_file_and_answers() {
     let mut calls = Vec::new();
     let (outcome, stats) = {
         let mut agent = Agent {
-            client: ModelClient::new(&Host, &config, &limits),
+            client: ModelClient::new(&Host, &config, &limits, &NEVER),
             tools: Registry::with_file_tools(limits.tool_output).with(ShellTool::new(
                 &Host,
                 &mut refuse,
                 RunLimits::from_limits(&limits),
+                &NEVER,
             )),
             limits: limits.clone(),
         };
