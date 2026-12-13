@@ -267,3 +267,9 @@ in the same commit.
 | D38 | Saving in the interactive mode | Only with `--session`, as for a single run (D28). 2026-12-12, Karl | — |
 | D39 | Editing the input line | What the terminal itself offers; no line editor and no input history at first. 2026-12-12, Karl | — |
 | D40 | Streaming and M4 | Streamed replies (R13) stay out of M4 and come later; where M4 has a choice, it takes the one that makes them easy to add. 2026-12-12, Karl | Both in one milestone |
+| D41 | Ctrl-C in the interactive mode | At the prompt it clears the line. During a task or at a y/N question it stops the task, and the prompt returns. A second press while rig is still stopping ends rig; Ctrl-D at the prompt leaves it. A model call in progress is abandoned, and may still be finished and billed. `rig "task"` is unchanged: Ctrl-C ends it. 2026-12-13, Karl ([spike](spikes/interactive-terminal.md)) | — |
+| D42 | Input typed before a y/N question | Discarded before every question, the half-typed line included, so that only what is typed after the question can answer it. 2026-12-13, Karl | Dropping only the finished lines (a `y` typed without Enter then answers: shown by the spike) |
+| D43 | A paste of several lines | Lines that arrive together are one task. 2026-12-13, Karl | One task per line |
+| D44 | A full conversation | rig says so and suggests starting again. No `/commands`. 2026-12-13, Karl | — |
+| D45 | Control characters in answers | Shown as `?` when the interactive mode prints to a terminal, colours included. Otherwise the answer is written as it came. 2026-12-13, Karl | — |
+| D46 | Long input lines | The terminal's own limit stands (1 023 bytes a line on macOS, 4 095 in waos) and is documented. Lifting it needs a line editor, described in `PLAN.md` under "Later". 2026-12-13, Karl | A line editor in M4 |

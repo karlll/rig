@@ -113,18 +113,30 @@ not in it, but its design leaves room for them (D40).
   conversation.
 - Nothing typed or pasted before a y/N question answers it: shown by a test on macOS and by
   hand in waos.
-- `rig "task"` behaves as before.
+- `rig "task"` behaves as before, except that earlier input no longer answers its questions.
 - D24's budgets hold, with peak memory measured after several tasks in one process.
 
-**Decisions.** Settled on 2026-12-12: D35–D40. Still needed, after the
-[spike](spikes/interactive-terminal.md):
-
-- What Ctrl-C does at the prompt, during a task and at a y/N question.
-- How input typed ahead is kept from a y/N question.
-- What a paste of several lines is.
-- What happens when the conversation is full.
-- Whether answers on the terminal have their control characters replaced.
+**Decisions.** Settled on 2026-12-12 and 2026-12-13, after a
+[spike](spikes/interactive-terminal.md): D35–D46. Detailed plan:
+[`plans/m4.md`](plans/m4.md).
 
 ## Later, unscheduled
 
 - Streamed replies (R13).
+- A line editor for the interactive mode (D39, D46).
+  - **Why it would be needed.** Until Enter is pressed, the line belongs to the terminal and
+    not to rig. The terminal decides its length (1 023 bytes on macOS; past that even Enter is
+    refused), offers only Backspace and Ctrl-U, prints `^[[D` for an arrow key, and does not
+    say whether text was typed or pasted. Lifting any of these means switching the terminal's
+    line mode off, and then rig must do all of it: read each key, keep the line, draw it.
+  - **How hard.** Reading keys and keeping the line is easy, and waos has the calls
+    (`waos::tty::set_attributes`). The work is in the rest: redrawing a line that wraps over
+    several rows; characters that are two columns wide or combine; a window that changes size;
+    marking pastes (bracketed paste); and giving the terminal back in order after every way
+    out, Ctrl-C and a panic included.
+  - **What exists** (tried on 2026-12-13, only whether it builds for waos): `rustyline`,
+    `reedline` and `crossterm` do not; `noline`, a small `no_std` editor, does. Whether it is
+    good enough is not known.
+  - **Estimate.** A small milestone with a spike on `noline` first. Some 300 to 600 lines if
+    written from scratch. Binary size needs watching: about 44 KiB of D24's budget were left
+    before M4.
