@@ -1,8 +1,8 @@
 //! The command line: `rig "task"` is one run (D14), and `rig` alone prompts for one task
 //! after another (D35, `interactive.rs`). The answer goes to stdout; tool
 //! calls, retries, the stop reason and `--stats` go to stderr. Exit codes: 0 an answer,
-//! 2 usage or configuration, 3 stopped by a guard, 4 stopped by an API error
-//! (plans/m0.md, "Output and exit codes").
+//! 2 usage or configuration, 3 stopped by a guard, 4 stopped by an API error (plans/m0.md,
+//! "Output and exit codes"), 130 stopped by Ctrl-C (D41).
 
 mod interactive;
 mod show;
@@ -18,7 +18,7 @@ use rig::client::ModelClient;
 use rig::config::{Config, Limits};
 use rig::history::History;
 use rig::platform::terminal::{Answer, read_answer};
-use rig::platform::{CTRL_C, Host, RunLimits, Terminal, peak_memory};
+use rig::platform::{CTRL_C, Host, RunLimits, Terminal, catch_interrupt, peak_memory};
 use rig::session::{Session, SessionFile, SessionName, session_dir};
 use rig::tools::{
     Confirm, Decision, EditFile, Grants, Plan, Policy, Registry, Request, Root, ShellTool,
@@ -35,12 +35,12 @@ const USAGE: &str =
            [--stats] [\"task\"]
 
 Runs one task with a model reached through valet and prints the answer. Shell commands
-and file changes are asked about on the terminal first.
+and file changes are asked about on the terminal first. Ctrl-C stops the task and any
+command it is running; a second one, while rig is still stopping, ends rig at once.
 
 Without a task, on a terminal, rig prompts for one task after another in the same
-conversation. Ctrl-C stops the task (a second one, while rig is still stopping, ends
-rig), and Ctrl-D at the prompt leaves. Lines pasted together are one task. The limits
-below count for each task.
+conversation. Ctrl-C then returns to the prompt, and Ctrl-D at the prompt leaves. Lines
+pasted together are one task. The limits below count for each task.
 
   --session NAME    keep this run's conversation in the session NAME and continue it next
                     time (~/.local/state/rig/sessions/NAME.json); created if missing
@@ -56,12 +56,14 @@ Environment: RIG_API_KEY (the valet token, required), RIG_BASE_URL
 (default http://127.0.0.1:8080/v1), RIG_MODEL (default deepseek/deepseek-v4.1-flash-1017).
 
 Exit codes: 0 an answer, 2 usage or configuration error, 3 stopped by a limit,
-4 stopped by a model API error.";
+4 stopped by a model API error, 130 stopped by Ctrl-C.";
 
 const EXIT_ANSWER: u8 = 0;
 const EXIT_USAGE: u8 = 2;
 const EXIT_GUARD: u8 = 3;
 const EXIT_API: u8 = 4;
+/// 128 + SIGINT, as a shell reports a program that Ctrl-C ended.
+const EXIT_INTERRUPTED: u8 = 130;
 
 fn main() -> ExitCode {
     #[cfg(target_os = "wasi")]
@@ -163,10 +165,18 @@ fn run() -> u8 {
         clean_answers: cli.task.is_none() && io::stdout().is_terminal(),
     };
     match &cli.task {
-        Some(task) => match runner.run(task) {
-            Outcome::Answer(_) => EXIT_ANSWER,
-            Outcome::Stopped(stop) => exit_code(&stop),
-        },
+        Some(task) => {
+            // Ctrl-C stops the run and does not just end rig: a running command is in a
+            // process group of its own, which only rig can end (D16, D41).
+            if let Err(e) = catch_interrupt() {
+                eprintln!("rig: cannot catch Ctrl-C: {e}");
+                return EXIT_USAGE;
+            }
+            match runner.run(task) {
+                Outcome::Answer(_) => EXIT_ANSWER,
+                Outcome::Stopped(stop) => exit_code(&stop),
+            }
+        }
         None => interactive::run(&mut runner),
     }
 }
@@ -370,10 +380,11 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
     Ok(Parsed::Run(Box::new(cli)))
 }
 
-/// 3 for a guard, 4 for an API error.
+/// 3 for a guard, 4 for an API error, 130 for Ctrl-C.
 fn exit_code(stop: &StopReason) -> u8 {
     match stop {
         StopReason::Api(_) => EXIT_API,
+        StopReason::Interrupted => EXIT_INTERRUPTED,
         _ => EXIT_GUARD,
     }
 }
@@ -587,6 +598,7 @@ mod tests {
             detail: "refused".into(),
         };
         assert_eq!(exit_code(&StopReason::Api(unreachable)), 4);
+        assert_eq!(exit_code(&StopReason::Interrupted), 130);
     }
 
     #[test]

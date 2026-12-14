@@ -210,6 +210,26 @@ fn a_command_that_ran_shows_how_it_ended_but_not_its_output() {
     );
 }
 
+/// A script's `rig "task" &` starts with `SIGINT` ignored, so that Ctrl-C leaves it alone.
+#[test]
+fn an_ignored_interrupt_stays_ignored() {
+    // The command's parent is rig.
+    let model = FakeModel::start(vec![
+        tool_call("shell", json!({"command": "kill -INT $PPID; sleep 0.3"})),
+        answer("Still here."),
+    ]);
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(r#"trap '' INT; exec "$0" --yes=shell go"#)
+        .arg(env!("CARGO_BIN_EXE_rig"))
+        .env_remove("RIG_MODEL")
+        .env("RIG_BASE_URL", model.base_url())
+        .env("RIG_API_KEY", KEY);
+    let r = finish(cmd);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.stderr);
+    assert_eq!(r.stdout, "Still here.\n");
+}
+
 #[test]
 fn stats_line_on_stderr() {
     let model = FakeModel::start(vec![answer("ok")]);

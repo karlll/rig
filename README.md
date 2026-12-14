@@ -154,7 +154,8 @@ rig> and how long is it?
   task (`rig: stopped: interrupted`) and the prompt returns: a running command is killed, and
   a model call is abandoned, though the model may still finish it and bill for it, and it
   keeps 0.5 to 1 MiB of memory until it ends (on macOS, two minutes at most). A second
-  Ctrl-C while rig is still stopping ends rig. (In `rig "task"`, Ctrl-C ends rig.)
+  Ctrl-C while rig is still stopping ends rig. (In `rig "task"`, Ctrl-C stops the task in
+  the same way, and rig then ends with exit code 130.)
 - **Ctrl-D** at an empty prompt leaves, with exit code 0, whatever became of the tasks.
 - **A paste** of several lines is one task. If its last line has no line break, rig waits for
   Enter; you can type on, but no longer erase what was pasted.
@@ -256,6 +257,7 @@ has no `&&`, `;`, globs or `$(…)`.
 | 2 | Usage or configuration error: no task and no terminal to ask for one on, a bad flag, `RIG_API_KEY` not set |
 | 3 | Stopped by a guard (below) |
 | 4 | Stopped by a model API error, including valet not reachable |
+| 130 | Stopped by Ctrl-C in `rig "task"` |
 
 A stop prints `rig: stopped: <reason>` on stderr:
 
@@ -267,5 +269,5 @@ A stop prints `rig: stopped: <reason>` on stderr:
 | `history limit reached` | the conversation grew past 512 KiB, even after old tool results were trimmed (rig trims them above 256 KiB, keeping the last six whole) |
 | `repetition` | the same tool call gave the same result 3 times within the last 8 calls |
 | `stalled` | 2 replies in a row with neither a tool call nor an answer, or 5 that only updated the plan |
-| `interrupted` | Ctrl-C, when rig was started without a task |
+| `interrupted` | Ctrl-C |
 | `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |

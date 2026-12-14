@@ -78,6 +78,8 @@ impl Pty {
                 if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
+                // Ignored when the tests run in the background of a script, and inherited.
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
                 Ok(())
             });
         }
@@ -364,6 +366,72 @@ fn a_second_ctrl_c_ends_rig() {
     assert_ne!(code, Some(0), "{}", pty.screen);
     assert_eq!(pty.screen.matches(PROMPT).count(), 1, "{}", pty.screen);
     assert!(!pty.screen.contains("rig: stopped"), "{}", pty.screen);
+}
+
+/// Whether process group `pgid` is gone, allowing a moment for its members to be reaped.
+fn group_gone(pgid: i32) -> bool {
+    (0..100).any(|_| {
+        // SAFETY: signal 0 only checks that the group exists.
+        let r = unsafe { libc::kill(-pgid, 0) };
+        let gone = r == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if !gone {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        gone
+    })
+}
+
+#[test]
+fn ctrl_c_in_a_single_task_kills_its_command_and_exits_130() {
+    let dir = TempDir::new("single-command");
+    // The shell leads the command's process group, so its pid is the group's id.
+    let command = "echo $$ > pid; touch started; sleep 30 & sleep 30; touch late";
+    let model = FakeModel::start(vec![
+        tool_call("shell", json!({"command": command})),
+        answer("Never said."),
+    ]);
+    let mut pty = Pty::new();
+    let mut rig = pty.rig(&dir, &model, &["--yes=shell", "--session", "s", "go"]);
+    pty.until("the command", |_| dir.0.join("started").exists());
+    pty.type_keys(CTRL_C);
+    assert_eq!(pty.wait_exit(&mut rig), Some(130), "{}", pty.screen);
+
+    let pid = fs::read_to_string(dir.0.join("pid")).unwrap();
+    let pgid = pid.trim().parse().unwrap();
+    assert!(group_gone(pgid), "process group {pgid} still alive");
+    assert!(!dir.0.join("late").exists());
+    assert!(
+        pty.screen.contains("\nrig: stopped: interrupted"),
+        "{}",
+        pty.screen
+    );
+    assert_eq!(model.requests().len(), 1);
+    // The interrupted step is in the session.
+    let session = dir.0.join(".local/state/rig/sessions/s.json");
+    let session = fs::read_to_string(session).unwrap();
+    assert!(session.contains("the user stopped the task"), "{session}");
+}
+
+#[test]
+fn ctrl_c_in_a_single_tasks_model_call_or_question_exits_130() {
+    let dir = TempDir::new("single-call");
+    let model = FakeModel::start(vec![Scripted::Hang(Duration::from_secs(60))]);
+    let mut pty = Pty::new();
+    let mut rig = pty.rig(&dir, &model, &["go"]);
+    pty.until("the request", |_| model.requests().len() == 1);
+    pty.type_keys(CTRL_C);
+    assert_eq!(pty.wait_exit(&mut rig), Some(130), "{}", pty.screen);
+
+    let model = FakeModel::start(vec![tool_call("shell", json!({"command": "touch asked"}))]);
+    let mut pty = Pty::new();
+    let mut rig = pty.rig(&dir, &model, &["go"]);
+    pty.wait_for("run `touch asked`? [y/N] ");
+    pty.type_keys(CTRL_C);
+    assert_eq!(pty.wait_exit(&mut rig), Some(130), "{}", pty.screen);
+    assert!(!dir.0.join("asked").exists());
+    let settings = pty.settings();
+    assert_eq!(settings.len(), 2, "{}", pty.screen);
+    assert_eq!(settings[0], settings[1]);
 }
 
 #[test]

@@ -48,22 +48,25 @@ extern "C" fn on_interrupt(_: libc::c_int) {
 
 /// Clears [`CTRL_C`] and lets the next Ctrl-C raise it, once: the one after that ends rig,
 /// as without this call. A blocked read then fails with `Interrupted`.
+///
+/// Where Ctrl-C was ignored when rig started it stays ignored: a script's `rig "task" &`.
 pub fn catch_interrupt() -> io::Result<()> {
     CTRL_C.clear();
-    // SAFETY: `sigaction` is plain data, the handler only touches an atomic, and no old
-    // action is asked for. No SA_RESTART, so that a blocked read returns.
+    // SAFETY: `sigaction` is plain data, and the handler only touches an atomic. No
+    // SA_RESTART, so that a blocked read returns.
     let r = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        check(libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old))?;
+        if old.sa_sigaction == libc::SIG_IGN {
+            return Ok(());
+        }
         let mut action: libc::sigaction = std::mem::zeroed();
         action.sa_sigaction = on_interrupt as *const () as libc::sighandler_t;
         action.sa_flags = libc::SA_RESETHAND;
         libc::sigemptyset(&mut action.sa_mask);
         libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut())
     };
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    check(r)
 }
 
 /// The terminal on an fd, normally stdin.

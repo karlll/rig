@@ -1,6 +1,6 @@
 # rig: architecture and decisions
 
-*Covers: M0 to M4. Last updated: 2026-12-13.*
+*Covers: M0 to M4. Last updated: 2026-12-14.*
 
 This document holds the design and every settled decision. When it disagrees with
 [`PRD.md`](PRD.md) or [`PLAN.md`](PLAN.md), this document and the current milestone plan
@@ -160,7 +160,9 @@ the tasks before it left, and prompts again, whether the task ended in an answer
   would add its text to the history (D44).
 - **The interrupt** (`src/interrupt.rs`) is a flag. The first Ctrl-C raises it and restores
   the signal's default action, so a second one ends rig even if rig hangs (D41). It is set up
-  again before each prompt. `rig "task"` never installs the handler.
+  again before each prompt. `rig "task"` sets it up once, before the run, and ends with exit
+  code 130 after an interrupt: a running command is in a process group of its own, which
+  the terminal's signal does not reach, so rig has to live long enough to kill it (D16).
 - **Waiting.** The main thread never waits in one piece. A model call runs on a thread of its
   own (`wait_for`), while the main thread looks for the result, the flag and the timeout at
   least every 20 ms. An interrupted call is abandoned, not cancelled: its thread keeps 0.5
@@ -299,7 +301,7 @@ in the same commit.
 | D38 | Saving in the interactive mode | Only with `--session`, as for a single run (D28). 2026-12-12, Karl | — |
 | D39 | Editing the input line | What the terminal itself offers; no line editor and no input history at first. 2026-12-12, Karl | — |
 | D40 | Streaming and M4 | Streamed replies (R13) stay out of M4 and come later; where M4 has a choice, it takes the one that makes them easy to add. 2026-12-12, Karl | Both in one milestone |
-| D41 | Ctrl-C in the interactive mode | At the prompt it clears the line. During a task or at a y/N question it stops the task, and the prompt returns. A second press while rig is still stopping ends rig; Ctrl-D at the prompt leaves it. A model call in progress is abandoned, and may still be finished and billed. `rig "task"` is unchanged: Ctrl-C ends it. 2026-12-13, Karl ([spike](spikes/interactive-terminal.md)) | — |
+| D41 | Ctrl-C | In the interactive mode: at the prompt it clears the line. During a task or at a y/N question it stops the task, and the prompt returns. A second press while rig is still stopping ends rig; Ctrl-D at the prompt leaves it. A model call in progress is abandoned, and may still be finished and billed. `rig "task"` stops in the same way, which kills a running command and saves the session, and then ends with exit code 130. 2026-12-13, Karl ([spike](spikes/interactive-terminal.md)); `rig "task"` changed 2026-12-14, Karl (#37) | Leaving `rig "task"` to the signal's default action, as first decided: rig ended but its running command did not, against D16 |
 | D42 | Input typed before a y/N question | Discarded before every question, the half-typed line included, so that only what is typed after the question can answer it. 2026-12-13, Karl | Dropping only the finished lines (a `y` typed without Enter then answers: shown by the spike) |
 | D43 | A paste of several lines | Lines that arrive together are one task. 2026-12-13, Karl | One task per line |
 | D44 | A full conversation | rig says so and suggests starting again. No `/commands`. 2026-12-13, Karl | — |
