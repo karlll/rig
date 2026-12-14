@@ -136,13 +136,14 @@ not in it, but its design leaves room for them (D40).
     several rows; characters that are two columns wide or combine; a window that changes size;
     marking pastes (bracketed paste); and giving the terminal back in order after every way
     out, Ctrl-C and a panic included.
-  - **What exists** (tried on 2026-12-13, only whether it builds for waos): `rustyline`,
-    `reedline` and `crossterm` do not; `noline`, a small `no_std` editor, does, and is the
-    choice (D47). Nothing is known yet about how good it is: a spike is card #111 on waos's
-    board.
-  - **Estimate.** A small milestone with a spike on `noline` first. Some 300 to 600 lines if
-    written from scratch. Binary size needs watching: 34 973 bytes of D24's budget are left
-    after M4.
+  - **The choice** (D47): `waos-line`, a crate of our own in the waos repository, shared with
+    waos's shell. It is planned there as card #114. `rustyline`, `reedline` and `crossterm` do
+    not build for waos. `noline` does, but a spike (`docs/spikes/line-editing.md` in waos)
+    showed that it draws wide characters and a prompt that is not ASCII wrongly, and cannot
+    follow a window that changes size.
+  - **Estimate.** With `waos-line` done, rig's part is using it. Binary size needs watching:
+    34 973 bytes of D24's budget are left after M4, and `noline` with its glue took about
+    33 KB in the spike. The size of `waos-line` is not known yet.
 - Stripping the function names from `rig.wasm`, an option if D24's 512 KiB gets tight. Measured
   on 2026-12-13, after #35: 399 039 bytes instead of 489 315. `strip = true` in the release
   profile should do it. The cost: stack traces in waos show function numbers, not names.
