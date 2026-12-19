@@ -156,6 +156,8 @@ check
 
 # The gates (CLAUDE.md). The release builds are the published ones: --config adds to the flags
 # of .cargo/config.toml, where RUSTFLAGS would replace them.
+mkdir -p target/dist
+scripts/third-party-notices.py target/dist/THIRD-PARTY-NOTICES.txt
 remap="rustflags = [\"--remap-path-prefix=$HOME=/build\"]"
 cargo fmt --check
 cargo build --locked
@@ -176,11 +178,12 @@ dist=target/dist/$tag
 name=rig-$tag-macos-arm64
 rm -rf "$dist"
 mkdir -p "$dist/$name"
-cp "$mac_bin" README.md LICENSE "$dist/$name/"
+mv target/dist/THIRD-PARTY-NOTICES.txt "$dist/"
+cp "$mac_bin" README.md LICENSE "$dist/THIRD-PARTY-NOTICES.txt" "$dist/$name/"
 COPYFILE_DISABLE=1 tar -czf "$dist/$name.tar.gz" -C "$dist" "$name"
 rm -r "${dist:?}/$name"
 cp "$waos_bin" "$dist/rig.wasm"
-(cd "$dist" && shasum -a 256 "$name.tar.gz" rig.wasm >SHA256SUMS)
+(cd "$dist" && shasum -a 256 "$name.tar.gz" rig.wasm THIRD-PARTY-NOTICES.txt >SHA256SUMS)
 section "$new" >"$dist/notes.md"
 
 [ -z "$(git status --porcelain | grep -v -e ' Cargo\.toml$' -e ' Cargo\.lock$' -e " $changelog\$")" ] ||
@@ -195,7 +198,7 @@ prerelease=
 case $new in *-rc.*) prerelease=--prerelease ;; esac
 show_publish() {
     echo "  gh release create $tag --verify-tag --title 'rig $new' --notes-file $dist/notes.md $prerelease \\"
-    echo "    $dist/$name.tar.gz $dist/rig.wasm $dist/SHA256SUMS"
+    echo "    $dist/$name.tar.gz $dist/rig.wasm $dist/THIRD-PARTY-NOTICES.txt $dist/SHA256SUMS"
 }
 
 if [ $push = 0 ]; then
@@ -206,7 +209,8 @@ if [ $push = 0 ]; then
 fi
 git push --atomic origin main "$tag"
 if ! gh release create "$tag" --verify-tag --title "rig $new" --notes-file "$dist/notes.md" \
-    $prerelease "$dist/$name.tar.gz" "$dist/rig.wasm" "$dist/SHA256SUMS"; then
+    $prerelease "$dist/$name.tar.gz" "$dist/rig.wasm" \
+    "$dist/THIRD-PARTY-NOTICES.txt" "$dist/SHA256SUMS"; then
     echo "release: $tag is pushed, but its GitHub release failed. Try again with:" >&2
     show_publish >&2
     exit 1

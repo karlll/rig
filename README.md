@@ -280,4 +280,5 @@ A stop prints `rig: stopped: <reason>` on stderr:
 
 ## Licence
 
-MIT, see [`LICENSE`](LICENSE).
+MIT, see [`LICENSE`](LICENSE). The licences of the software compiled into the published
+binaries are in each release's `THIRD-PARTY-NOTICES.txt`.
