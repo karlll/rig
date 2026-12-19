@@ -33,6 +33,7 @@ use crate::show::{
 const USAGE: &str =
     "usage: rig [--session NAME] [--max-steps N] [--max-tokens N] [--max-seconds N] [--yes=KINDS]
            [--stats] [\"task\"]
+       rig --version
 
 Runs one task with a model reached through valet and prints the answer. Shell commands
 and file changes are asked about on the terminal first. Ctrl-C stops the task and any
@@ -51,6 +52,7 @@ pasted together are one task. The limits below count for each task.
                     all; comma-separated. write lets the model change any file under the
                     working directory; shell runs any command, anywhere.
   --stats           print steps, tokens, time, history size and peak memory at the end
+  -V, --version     print rig's version
 
 Environment: RIG_API_KEY (the valet token, required), RIG_BASE_URL
 (default http://127.0.0.1:8080/v1), RIG_MODEL (default deepseek/deepseek-v4.1-flash-1017).
@@ -85,6 +87,10 @@ fn run() -> u8 {
         Ok(Parsed::Run(cli)) => cli,
         Ok(Parsed::Help) => {
             println!("{USAGE}");
+            return EXIT_ANSWER;
+        }
+        Ok(Parsed::Version) => {
+            println!("rig {}", env!("CARGO_PKG_VERSION"));
             return EXIT_ANSWER;
         }
         Err(e) => return usage_error(&e),
@@ -309,6 +315,7 @@ struct Cli {
 enum Parsed {
     Run(Box<Cli>),
     Help,
+    Version,
 }
 
 /// Parses the flags and the task argument, if any, starting from `limits`. Flags take their
@@ -350,6 +357,7 @@ fn parse_args(args: impl IntoIterator<Item = String>, limits: Limits) -> Result<
         match flag.as_str() {
             "--" if inline.is_none() => flags_done = true,
             "-h" | "--help" if inline.is_none() => return Ok(Parsed::Help),
+            "-V" | "--version" if inline.is_none() => return Ok(Parsed::Version),
             "--stats" if inline.is_none() => cli.stats = true,
             "--max-steps" => {
                 cli.limits.max_steps =
@@ -576,6 +584,15 @@ mod tests {
     fn help() {
         assert_eq!(parse(&["--help"]), Ok(Parsed::Help));
         assert_eq!(parse(&["-h", "task"]), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn version() {
+        assert_eq!(parse(&["--version"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["-V", "task"]), Ok(Parsed::Version));
+        assert!(parse(&["--version=1"]).is_err());
+        // After `--` it is a task.
+        assert_eq!(cli(&["--", "--version"]).task.as_deref(), Some("--version"));
     }
 
     #[test]

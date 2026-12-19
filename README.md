@@ -15,6 +15,17 @@ conversation in the next run, and `rig` without a task for several tasks in one
 conversation. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
 [`docs/architecture.md`](docs/architecture.md) for the design.
 
+## Installing
+
+The [releases](https://github.com/karlll/rig/releases) have two builds:
+
+- **macOS (Apple silicon):** `rig-v<version>-macos-arm64.tar.gz`. Unpack it and put `rig` on
+  your `PATH`. The binary is not notarised, so macOS blocks it if a browser downloaded it;
+  check it against `SHA256SUMS`, then run `xattr -d com.apple.quarantine rig`.
+- **waos:** `rig.wasm`; see [In waos](#in-waos).
+
+`rig --version` says which version you have.
+
 ## Building
 
 rig pins its toolchain in `rust-toolchain.toml` (rustup installs it, with the waos target).
@@ -228,7 +239,7 @@ target/release/rig "Which Rust toolchain does this project use?"
 
 ### In waos
 
-1. Build `rig.wasm` (above) and open waos.
+1. Download `rig.wasm` from the releases, or build it (above), and open waos.
 2. Drop `rig.wasm` on the page, or use **Upload files…** in the gear menu. It lands in
    `/home/uploads/`. If a `rig.wasm` is already there, the new one is named `rig (1).wasm`:
    remove the old one first, or step 3 installs it again.
@@ -271,3 +282,7 @@ A stop prints `rig: stopped: <reason>` on stderr:
 | `stalled` | 2 replies in a row with neither a tool call nor an answer, or 5 that only updated the plan |
 | `interrupted` | Ctrl-C |
 | `model API error` | a 4xx from valet or OpenRouter (bad token, model not allowed, out of credit), valet not reachable, or a response rig cannot use; a 5xx or dropped connection is retried twice first, a 429 waited out up to 3 times |
+
+## Licence
+
+MIT, see [`LICENSE`](LICENSE).

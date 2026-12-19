@@ -20,6 +20,7 @@ All documentation lives in `docs/`. At the root, only `README.md` and this file.
 | `docs/architecture.md` | The design (the harness parts, the core loop, talking to valet) and the **decisions table** (D*, § 6) |
 | `docs/waos.md` | How to build one program for macOS and waos: layout, config files, rules, checks |
 | `docs/plan-template.md`, `docs/plans/mN.md` | One detailed plan per milestone |
+| `docs/releasing.md`, `docs/CHANGELOG.md` | How a release is cut (`scripts/release.sh`); what changed in each version |
 | `docs/spikes/` | Experiments run before a plan: question, code, results, verdict |
 | The board (Knutpunkt) | One card per task, with status |
 
@@ -52,7 +53,8 @@ Phases per milestone, in order. No tasks before an approved plan, no code before
 
 1. Read the card and its plan section. Claim it (`ongoing`, assigned to the agent).
 2. Small steps; each builds and passes the tests. Run all gates before calling it done.
-3. Update reader documentation in the same change as the code that outdates it.
+3. Update reader documentation in the same change as the code that outdates it, and add
+   what a user will notice to `docs/CHANGELOG.md` under Unreleased.
 4. **Hand checks:** don't drive a GUI to verify. Write a numbered script for Karl: exact
    steps, expected outcome per step, contrast with the old behaviour, the step most
    likely to fail. The task stays open until Karl confirms. Running rig in waos, and

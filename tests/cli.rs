@@ -257,6 +257,16 @@ fn missing_key_exits_2_naming_the_variable() {
 }
 
 #[test]
+fn version_needs_no_configuration() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rig"));
+    cmd.arg("--version").env_remove("RIG_API_KEY");
+    let run = finish(cmd);
+    assert_eq!(run.code, Some(0));
+    assert_eq!(run.stdout, format!("rig {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
 fn usage_errors_exit_2_with_usage() {
     for args in [&[][..], &["--max-steps", "x", "task"], &["--bogus", "task"]] {
         let r = rig("http://127.0.0.1:9/v1", args);
