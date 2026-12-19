@@ -11,6 +11,8 @@ section into the new version's, and it becomes the text of the GitHub release
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 The first release, for macOS (arm64) and waos.
 
 ### Added
@@ -28,4 +30,5 @@ The first release, for macOS (arm64) and waos.
 - `--stats` prints steps, tokens, time, history size and peak memory.
 - `--version` prints rig's version.
 
-[Unreleased]: https://github.com/karlll/rig/commits/main
+[Unreleased]: https://github.com/karlll/rig/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/karlll/rig/releases/tag/v0.4.0
