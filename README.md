@@ -1,19 +1,14 @@
 # rig
 
-A small agent harness in Rust. rig gives a language model a task, runs the tools the model
+A small agent harness.
+
+Rig gives a language model a task, runs the tools the model
 asks for and feeds the results back, until the model answers (the ReAct loop). It builds
-for macOS and for waos, an operating system in the browser, and calls models through the
-valet proxy, so it never holds a provider key.
+for macOS and for [waos](https://waos.computer), and calls models through the
+[valet](https://github.com/karlll/valet-proxy) proxy, so it never holds a provider key.
 
 Every run ends: a loop that does not converge is stopped with a stated reason. And rig is
 frugal with memory and storage: a run uses a few MiB, and every input it reads is capped.
-
-**Status:** M4 done — six tools (`read_file`, `list_dir`,
-`write_file`, `edit_file`, `shell`, and `update_plan` for longer tasks), every guard in place, `--yes` for runs without
-prompts, old tool results trimmed so long runs fit, `--session` to continue a
-conversation in the next run, and `rig` without a task for several tasks in one
-conversation. See [`docs/PLAN.md`](docs/PLAN.md) for the milestones and
-[`docs/architecture.md`](docs/architecture.md) for the design.
 
 ## Installing
 
